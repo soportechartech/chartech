@@ -32,7 +32,7 @@ Sistema propio para el local: órdenes de reparación, presupuestos, avisos por 
 
 ## 2. Instalación en Windows 10 / 11
 
-1. **Instalá Node.js** (el motor del sistema, gratis): entrá a <https://nodejs.org/es/download>, descargá la versión **LTS** para Windows (.msi) e instalala dejando todo como viene. Necesita la versión 22.13 o más nueva.
+1. **Instalá Node.js** (el motor del sistema, gratis): entrá a <https://nodejs.org/es/download>, descargá la versión **LTS** para Windows (.msi) e instalala dejando todo como viene. Necesita la versión 22.13 o más nueva (funciona en Windows 10 y 11; no en Windows 7 u 8).
 2. **Descomprimí** el ZIP de CharTech en una carpeta fija, por ejemplo `C:\CharTech` (no lo dejes en Descargas).
 3. Hacé doble clic en **`INSTALAR.bat`**. Instala los componentes, crea el acceso directo **CharTech** en el Escritorio y te pregunta si querés que **arranque solo al prender la PC** (respondé **S**).
 4. Se abre el navegador en `http://localhost:3000`: creá tu **usuario administrador**.
@@ -134,18 +134,89 @@ Necesitás un dominio (por ejemplo `chartech.com.ar` en NIC Argentina o cualquie
 
 Todo lo importante está en la carpeta **`data`** (base de datos + fotos). Para mudarte: **detené CharTech**, copiá la carpeta `data` al equipo nuevo, instalá ahí y listo.
 
-### Netbook con Windows
+> **Windows 7 / 8 / 8.1 no sirven:** CharTech necesita Node.js 22.13 o más nuevo, que solo funciona en Windows 10 o 11. En equipos viejos usá Debian (abajo).
+
+### Netbook con Windows 10 / 11
 Igual que en la sección 2. Dejala siempre prendida, con el inicio automático activado, con **inicio de sesión automático** de Windows (`netplwiz`) y con la suspensión desactivada (*Configuración → Sistema → Energía → Nunca*). Desde las PCs y celulares del local entrás con `http://IP-de-la-netbook:3000`.
 
-### Netbook o VPS con Linux (Ubuntu/Debian)
-**Con Docker (lo más simple):**
+### Netbook vieja con Debian (recomendado: Conectar Igualdad G4, Intel Atom, 2 GB de RAM)
+
+**Debian 13 sin escritorio** es lo más liviano y estable para estos equipos: el sistema usa unos 150 MB de RAM y CharTech menos de 100 MB. Sin entorno gráfico se evitan además los problemas de video del Atom (GMA 3600). Bonus: la batería de la netbook funciona como UPS si se corta la luz.
+
+> Antes de empezar: si la netbook tiene el **bloqueo de Conectar Igualdad** (pide certificado al arrancar), primero hay que liberarla.
+
+#### 1) Instalar Debian
+1. En otra PC, descargá **Debian 13 netinst amd64** desde <https://www.debian.org/download> y grabalo en un pendrive con **Rufus** (<https://rufus.ie>).
+2. Conectá la netbook al **cable de red** y arrancá desde el pendrive (menú de arranque: suele ser **F11** o **F12**).
+3. Elegí **Install** (el instalador de texto, no "Graphical install").
+4. Idioma español, Argentina. Nombre del equipo: `chartech`.
+5. **Contraseña de root: dejala vacía** → así tu usuario puede usar `sudo`. Creá tu usuario y contraseña.
+6. Particionado: *Guiado – utilizar todo el disco*, todos los archivos en una partición.
+7. En **Selección de programas** destildá *Entorno de escritorio Debian* y *GNOME*, y tildá solo **servidor SSH** y **utilidades estándar del sistema**.
+8. Si al arrancar el instalador la pantalla queda negra: en el menú presioná `e`, agregá ` nomodeset` al final de la línea que empieza con `linux` y presioná F10.
+
+#### 2) Instalar CharTech
+Iniciá sesión en la netbook y escribí (cuando GitHub pida usuario y contraseña: tu usuario de GitHub y, como contraseña, un **token** con permiso `repo`):
+```bash
+sudo apt update && sudo apt install -y curl git
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+sudo git clone https://github.com/soportechartech/chartech.git /opt/chartech
+sudo git config --system --add safe.directory /opt/chartech
+cd /opt/chartech && sudo npm install --omit=dev
+sudo useradd --system --home /opt/chartech --shell /usr/sbin/nologin chartech
+sudo chown -R chartech:chartech /opt/chartech
+sudo cp deploy/chartech.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now chartech
+```
+> Si no querés usar GitHub en la netbook: copiá la carpeta CharTech con un pendrive a `/opt/chartech` y seguí desde `sudo git config…` (podés saltear esa línea).
+
+Desde ahora CharTech **arranca solo al prender la netbook** (sin iniciar sesión) y si se cierra por un error se vuelve a levantar.
+
+#### 3) Dejarla como servidor (tapa cerrada, sin suspensión)
+```bash
+sudo mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' | sudo tee /etc/systemd/logind.conf.d/chartech.conf
+sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+sudo systemctl restart systemd-logind
+hostname -I
+```
+El último comando muestra la IP (por ejemplo `192.168.0.20`). Entrá desde la PC o el celular a `http://192.168.0.20:3000` y creá el usuario administrador. **Reservale esa IP en el router** para que no cambie. Podés usar WiFi (`sudo nmtui` si instalaste `network-manager`), pero el cable es más estable.
+
+#### 4) Pasar tus datos desde la PC con Windows
+1. En la PC: `DETENER CharTech.bat` y copiá la carpeta `data` a un pendrive.
+2. En la netbook (con el pendrive conectado; `lsblk` muestra su nombre, por ejemplo `sdb1`):
+```bash
+sudo systemctl stop chartech
+sudo mount /dev/sdb1 /mnt
+sudo rm -rf /opt/chartech/data
+sudo cp -r /mnt/data /opt/chartech/
+sudo umount /mnt
+sudo chown -R chartech:chartech /opt/chartech/data
+sudo systemctl start chartech
+```
+
+#### 5) Uso diario por consola (o por SSH desde la PC: `ssh tuusuario@192.168.0.20`)
+| Para | Comando |
+|---|---|
+| Ver si está funcionando | `sudo systemctl status chartech` |
+| Ver el registro en vivo | `sudo journalctl -u chartech -f` |
+| Reiniciar / detener | `sudo systemctl restart chartech` · `sudo systemctl stop chartech` |
+| Actualizar desde GitHub | `cd /opt/chartech && sudo git pull && sudo npm install --omit=dev && sudo chown -R chartech:chartech /opt/chartech && sudo systemctl restart chartech` |
+| Respaldo manual | `cd /opt/chartech && sudo -u chartech npm run backup` |
+| Cambiar contraseña de un usuario | `cd /opt/chartech && sudo -u chartech npm run reset-password -- usuario nuevaClave` |
+| Actualizaciones de seguridad | `sudo apt update && sudo apt upgrade -y` |
+| Apagar la netbook | `sudo poweroff` |
+
+Las copias diarias quedan en `/opt/chartech/data/backups`. Bajalas de vez en cuando desde *Configuración → Respaldos* en la PC para tener una copia fuera de la netbook.
+
+### VPS (o netbook) con Docker
 ```bash
 # copiá la carpeta CharTech y tu carpeta data al servidor
 docker compose up -d
 ```
-**Sin Docker:** instalá Node.js 22.13+ (LTS), copiá CharTech a `/opt/chartech`, ejecutá `npm install --omit=dev` y usá el servicio de ejemplo `deploy/chartech.service`.
-
-**Dominio y HTTPS en la VPS:** apuntá tu dominio a la IP de la VPS y usá **Caddy** con `deploy/Caddyfile.ejemplo` (HTTPS gratis y automático), o seguí usando Cloudflare Tunnel. Después cargá la *Dirección pública* en Configuración.
+**Dominio y HTTPS en la VPS:** apuntá tu dominio a la IP de la VPS y usá **Caddy** con `deploy/Caddyfile.ejemplo` (HTTPS gratis y automático), o usá Cloudflare Tunnel. Después cargá la *Dirección pública* en Configuración. Sin Docker, en la VPS sirven los mismos pasos 2 a 5 de Debian.
 
 ---
 
