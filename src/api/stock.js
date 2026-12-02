@@ -1,0 +1,187 @@
+// Stock (repuestos y accesorios), ventas de mostrador, proveedores y compras
+import { Router } from 'express';
+import { q, tx } from '../db.js';
+import { h, bad, num, str, money } from '../util.js';
+import { perm, can } from '../auth.js';
+
+export const products = Router();
+const P_FIELDS = ['kind', 'name', 'sku', 'category', 'brand', 'compatible', 'cost', 'price', 'min_stock', 'location', 'supplier_id'];
+products.get('/', perm('stock.view'), h((req) => {
+  const where = ['p.active=1']; const p = [];
+  if (req.query.kind) { where.push('p.kind=?'); p.push(req.query.kind); }
+  if (req.query.category) { where.push('p.category=?'); p.push(req.query.category); }
+  if (req.query.low) where.push('p.stock<=p.min_stock');
+  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
+  return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY p.name LIMIT 3000`, ...p);
+}));
+products.get('/:id', perm('stock.view'), h((req) => {
+  const pr = q.get('SELECT * FROM products WHERE id=?', req.params.id);
+  if (!pr) throw bad('Producto no encontrado');
+  pr.movements = q.all('SELECT m.*, u.name user_name FROM stock_movements m LEFT JOIN users u ON u.id=m.user_id WHERE product_id=? ORDER BY m.id DESC LIMIT 200', pr.id);
+  return pr;
+}));
+products.post('/', perm('stock.edit'), h((req) => {
+  const b = req.body || {};
+  if (!str(b.name)) throw bad('Falta el nombre');
+  const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
+  const id = tx(() => {
+    const id = q.run(`INSERT INTO products(${P_FIELDS.join(',')},stock) VALUES(${P_FIELDS.map(() => '?').join(',')},?)`, ...vals, num(b.stock)).lastInsertRowid;
+    if (num(b.stock)) q.run("INSERT INTO stock_movements(product_id,qty,type,note,user_id) VALUES(?,?,'inicial','Stock inicial',?)", id, num(b.stock), req.user.id);
+    return id;
+  });
+  return q.get('SELECT * FROM products WHERE id=?', id);
+}));
+products.put('/:id', perm('stock.edit'), h((req) => {
+  const b = req.body || {};
+  if (!str(b.name)) throw bad('Falta el nombre');
+  const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
+  q.run(`UPDATE products SET ${P_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...vals, req.params.id);
+  return q.get('SELECT * FROM products WHERE id=?', req.params.id);
+}));
+products.delete('/:id', perm('stock.edit'), h((req) => { q.run('UPDATE products SET active=0 WHERE id=?', req.params.id); return { ok: true }; }));
+products.post('/:id/adjust', perm('stock.edit'), h((req) => {
+  const b = req.body || {};
+  const pr = q.get('SELECT * FROM products WHERE id=?', req.params.id);
+  if (!pr) throw bad('Producto no encontrado');
+  let delta = num(b.qty);
+  if (b.mode === 'set') delta = num(b.qty) - pr.stock;
+  if (!delta) throw bad('No hay cambios de stock');
+  tx(() => {
+    q.run('UPDATE products SET stock=stock+? WHERE id=?', delta, pr.id);
+    q.run("INSERT INTO stock_movements(product_id,qty,type,note,user_id) VALUES(?,?,'ajuste',?,?)", pr.id, delta, str(b.note) || 'Ajuste manual', req.user.id);
+  });
+  return q.get('SELECT * FROM products WHERE id=?', pr.id);
+}));
+
+// ---------- Ventas de mostrador ----------
+export const sales = Router();
+sales.use(perm('sales'));
+sales.get('/', h((req) => {
+  const from = req.query.from || '0000-01-01'; const to = req.query.to || '9999-12-31';
+  return q.all(`SELECT s.*, c.name customer_name, u.name user_name, (SELECT GROUP_CONCAT(description || ' x' || qty, ', ') FROM sale_items WHERE sale_id=s.id) detail
+    FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id WHERE date(s.created_at) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT 500`, from, to);
+}));
+sales.post('/', h((req) => {
+  const b = req.body || {};
+  const items = (b.items || []).filter((i) => num(i.qty) > 0);
+  if (!items.length) throw bad('Agregá al menos un producto');
+  if (b.on_account && !b.customer_id) throw bad('Para vender a cuenta corriente elegí un cliente');
+  const id = tx(() => {
+    let subtotal = 0;
+    const rows = items.map((i) => {
+      const pr = i.product_id ? q.get('SELECT * FROM products WHERE id=?', i.product_id) : null;
+      const row = { product_id: pr?.id || null, description: str(i.description) || pr?.name || 'Producto', qty: num(i.qty), unit_price: 'unit_price' in i ? num(i.unit_price) : pr?.price || 0, unit_cost: pr?.cost || 0 };
+      subtotal += row.qty * row.unit_price; return row;
+    });
+    const discount = num(b.discount);
+    const total = Math.max(0, subtotal - discount);
+    const sid = q.run('INSERT INTO sales(customer_id,subtotal,discount,total,method,on_account,user_id,note) VALUES(?,?,?,?,?,?,?,?)',
+      b.customer_id || null, subtotal, discount, total, b.on_account ? 'Cuenta corriente' : b.method || 'Efectivo', b.on_account ? 1 : 0, req.user.id, str(b.note)).lastInsertRowid;
+    for (const r of rows) {
+      q.run('INSERT INTO sale_items(sale_id,product_id,description,qty,unit_price,unit_cost) VALUES(?,?,?,?,?,?)', sid, r.product_id, r.description, r.qty, r.unit_price, r.unit_cost);
+      if (r.product_id) {
+        q.run('UPDATE products SET stock=stock-? WHERE id=?', r.qty, r.product_id);
+        q.run("INSERT INTO stock_movements(product_id,qty,type,ref,user_id) VALUES(?,?,'venta',?,?)", r.product_id, -r.qty, `Venta #${sid}`, req.user.id);
+      }
+    }
+    if (b.on_account) q.run("INSERT INTO account_movements(customer_id,type,amount,description,sale_id,user_id) VALUES(?,'cargo',?,?,?,?)", b.customer_id, total, `Venta #${sid}`, sid, req.user.id);
+    else q.run("INSERT INTO cash_movements(type,category,method,amount,description,sale_id,customer_id,user_id) VALUES('ingreso','Venta de accesorios',?,?,?,?,?,?)",
+      b.method || 'Efectivo', total, `Venta #${sid}`, sid, b.customer_id || null, req.user.id);
+    return sid;
+  });
+  return q.get('SELECT * FROM sales WHERE id=?', id);
+}));
+sales.delete('/:id', perm('finance'), h((req) => {
+  const s = q.get('SELECT * FROM sales WHERE id=?', req.params.id);
+  if (!s) throw bad('Venta no encontrada');
+  tx(() => {
+    for (const it of q.all('SELECT * FROM sale_items WHERE sale_id=?', s.id)) if (it.product_id) {
+      q.run('UPDATE products SET stock=stock+? WHERE id=?', it.qty, it.product_id);
+      q.run("INSERT INTO stock_movements(product_id,qty,type,ref,note,user_id) VALUES(?,?,'devolucion',?,'Venta anulada',?)", it.product_id, it.qty, `Venta #${s.id}`, req.user.id);
+    }
+    q.run('DELETE FROM sales WHERE id=?', s.id);
+  });
+  return { ok: true };
+}));
+
+// ---------- Proveedores y compras ----------
+export const suppliers = Router();
+suppliers.get('/', perm('suppliers.view'), h(() => q.all(`SELECT s.*, (SELECT COUNT(*) FROM products WHERE supplier_id=s.id AND active=1) products_count,
+  (SELECT COUNT(*) FROM purchases WHERE supplier_id=s.id) purchases_count FROM suppliers s ORDER BY s.name`)));
+const S_FIELDS = ['name', 'phone', 'email', 'contact', 'notes'];
+suppliers.post('/', perm('purchases'), h((req) => {
+  if (!str(req.body?.name)) throw bad('Falta el nombre');
+  const id = q.run(`INSERT INTO suppliers(${S_FIELDS.join(',')}) VALUES(?,?,?,?,?)`, ...S_FIELDS.map((k) => str(req.body[k]))).lastInsertRowid;
+  return q.get('SELECT * FROM suppliers WHERE id=?', id);
+}));
+suppliers.put('/:id', perm('purchases'), h((req) => {
+  q.run(`UPDATE suppliers SET ${S_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...S_FIELDS.map((k) => str(req.body?.[k])), req.params.id);
+  return { ok: true };
+}));
+suppliers.delete('/:id', perm('purchases'), h((req) => { q.run('DELETE FROM suppliers WHERE id=?', req.params.id); return { ok: true }; }));
+
+export const purchases = Router();
+purchases.use(perm('purchases'));
+const PU_SELECT = `SELECT pu.*, s.name supplier_name, s.phone supplier_phone, (SELECT COUNT(*) FROM purchase_items WHERE purchase_id=pu.id) items_count FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id`;
+purchases.get('/', h(() => q.all(`${PU_SELECT} ORDER BY pu.id DESC LIMIT 500`)));
+purchases.get('/:id', h((req) => {
+  const pu = q.get(`${PU_SELECT} WHERE pu.id=?`, req.params.id);
+  if (!pu) throw bad('Compra no encontrada');
+  pu.items = q.all('SELECT i.*, p.name product_name, p.stock product_stock FROM purchase_items i LEFT JOIN products p ON p.id=i.product_id WHERE purchase_id=?', pu.id);
+  return pu;
+}));
+function saveItems(id, items) {
+  q.run('DELETE FROM purchase_items WHERE purchase_id=?', id);
+  let total = 0;
+  for (const it of items || []) {
+    if (num(it.qty) <= 0) continue;
+    const pr = it.product_id ? q.get('SELECT name FROM products WHERE id=?', it.product_id) : null;
+    q.run('INSERT INTO purchase_items(purchase_id,product_id,description,qty,unit_cost) VALUES(?,?,?,?,?)', id, it.product_id || null, str(it.description) || pr?.name || 'Ítem', num(it.qty), num(it.unit_cost));
+    total += num(it.qty) * num(it.unit_cost);
+  }
+  q.run('UPDATE purchases SET total=? WHERE id=?', total, id);
+}
+purchases.post('/', h((req) => {
+  const b = req.body || {};
+  const id = tx(() => {
+    const id = q.run('INSERT INTO purchases(supplier_id,note,user_id) VALUES(?,?,?)', b.supplier_id || null, str(b.note), req.user.id).lastInsertRowid;
+    saveItems(id, b.items); return id;
+  });
+  return { id };
+}));
+purchases.put('/:id', h((req) => {
+  const pu = q.get('SELECT * FROM purchases WHERE id=?', req.params.id);
+  if (!pu) throw bad('Compra no encontrada');
+  if (pu.status === 'recibida') throw bad('La compra ya fue recibida');
+  const b = req.body || {};
+  tx(() => { q.run('UPDATE purchases SET supplier_id=?, note=? WHERE id=?', b.supplier_id || null, str(b.note), pu.id); saveItems(pu.id, b.items); });
+  return { ok: true };
+}));
+purchases.post('/:id/status', h((req) => {
+  const pu = q.get('SELECT * FROM purchases WHERE id=?', req.params.id);
+  if (!pu) throw bad('Compra no encontrada');
+  const b = req.body || {};
+  if (pu.status === 'recibida') throw bad('La compra ya fue recibida');
+  if (b.status === 'recibida') {
+    tx(() => {
+      for (const it of q.all('SELECT * FROM purchase_items WHERE purchase_id=?', pu.id)) if (it.product_id) {
+        q.run('UPDATE products SET stock=stock+?, cost=? WHERE id=?', it.qty, it.unit_cost, it.product_id);
+        q.run("INSERT INTO stock_movements(product_id,qty,type,ref,user_id) VALUES(?,?,'compra',?,?)", it.product_id, it.qty, `Compra #${pu.id}`, req.user.id);
+      }
+      q.run("UPDATE purchases SET status='recibida', received_at=datetime('now','localtime'), paid=? WHERE id=?", b.pay ? 1 : 0, pu.id);
+      if (b.pay) {
+        const sup = q.get('SELECT name FROM suppliers WHERE id=?', pu.supplier_id);
+        q.run("INSERT INTO cash_movements(type,category,method,amount,description,purchase_id,expense_kind,user_id) VALUES('egreso',?,?,?,?,?,'variable',?)",
+          b.category || 'Compra de repuestos', b.method || 'Efectivo', pu.total, `Compra #${pu.id}${sup ? ' a ' + sup.name : ''}`, pu.id, req.user.id);
+      }
+    });
+  } else if (['borrador', 'pedida', 'cancelada'].includes(b.status)) q.run('UPDATE purchases SET status=? WHERE id=?', b.status, pu.id);
+  else throw bad('Estado inválido');
+  return { ok: true };
+}));
+purchases.delete('/:id', h((req) => {
+  const pu = q.get('SELECT * FROM purchases WHERE id=?', req.params.id);
+  if (pu?.status === 'recibida') throw bad('No se puede borrar una compra recibida');
+  q.run('DELETE FROM purchases WHERE id=?', req.params.id);
+  return { ok: true };
+}));

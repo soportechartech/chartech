@@ -1,0 +1,150 @@
+// Clientes, lista de precios (modelos, servicios, precios) y cotizador
+import { Router } from 'express';
+import { q, tx } from '../db.js';
+import { h, bad, num, str } from '../util.js';
+import { perm, can } from '../auth.js';
+
+export const customers = Router();
+customers.use(perm('customers'));
+const BAL = `COALESCE((SELECT SUM(CASE WHEN type='cargo' THEN amount ELSE -amount END) FROM account_movements WHERE customer_id=c.id),0)`;
+customers.get('/', h((req) => {
+  const s = req.query.q ? `%${req.query.q}%` : null;
+  const where = s ? 'WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.dni LIKE ?' : (req.query.debt ? `WHERE ${BAL} > 0.009` : '');
+  const p = s ? [s, s, s, s] : [];
+  return q.all(`SELECT c.*, (SELECT COUNT(*) FROM orders WHERE customer_id=c.id) orders_count, ${BAL} balance,
+    (SELECT MAX(created_at) FROM orders WHERE customer_id=c.id) last_order FROM c_placeholder ${where} ORDER BY ${req.query.debt ? 'balance DESC' : 'c.id DESC'} LIMIT ?`
+    .replace('c_placeholder', 'customers c'), ...p, Math.min(Number(req.query.limit) || 300, 2000));
+}));
+customers.get('/:id', h((req) => {
+  const c = q.get(`SELECT c.*, ${BAL} balance FROM customers c WHERE id=?`, req.params.id);
+  if (!c) throw bad('Cliente no encontrado');
+  c.orders = q.all(`SELECT o.id,o.code,o.brand,o.model,o.problem,o.created_at,o.delivered_at,o.warranty_until,s.name status_name,s.color status_color,
+    COALESCE((SELECT SUM(qty*unit_price) FROM order_items WHERE order_id=o.id),0) total FROM orders o LEFT JOIN statuses s ON s.id=o.status_id WHERE customer_id=? ORDER BY o.id DESC`, c.id);
+  c.account = can(req.user, 'accounts') ? q.all('SELECT a.*, u.name user_name FROM account_movements a LEFT JOIN users u ON u.id=a.user_id WHERE customer_id=? ORDER BY a.id DESC', c.id) : [];
+  c.sales = can(req.user, 'sales') ? q.all('SELECT * FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 50', c.id) : [];
+  c.appointments = q.all('SELECT * FROM appointments WHERE customer_id=? ORDER BY date DESC LIMIT 20', c.id);
+  return c;
+}));
+const C_FIELDS = ['name', 'phone', 'email', 'dni', 'address', 'notes'];
+customers.post('/', h((req) => {
+  const b = req.body || {};
+  if (!str(b.name)) throw bad('Falta el nombre');
+  const id = q.run(`INSERT INTO customers(${C_FIELDS.join(',')}) VALUES(?,?,?,?,?,?)`, ...C_FIELDS.map((k) => str(b[k]))).lastInsertRowid;
+  return q.get('SELECT * FROM customers WHERE id=?', id);
+}));
+customers.put('/:id', h((req) => {
+  const b = req.body || {};
+  if (!str(b.name)) throw bad('Falta el nombre');
+  q.run(`UPDATE customers SET ${C_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...C_FIELDS.map((k) => str(b[k])), req.params.id);
+  return q.get('SELECT * FROM customers WHERE id=?', req.params.id);
+}));
+customers.delete('/:id', perm('customers.delete'), h((req) => {
+  if (q.get('SELECT COUNT(*) n FROM orders WHERE customer_id=?', req.params.id).n) throw bad('No se puede borrar: el cliente tiene órdenes');
+  q.run('DELETE FROM customers WHERE id=?', req.params.id);
+  return { ok: true };
+}));
+customers.post('/:id/account', perm('accounts'), h((req) => {
+  const b = req.body || {};
+  const amount = num(b.amount);
+  if (amount <= 0) throw bad('Monto inválido');
+  const c = q.get('SELECT * FROM customers WHERE id=?', req.params.id);
+  if (!c) throw bad('Cliente no encontrado');
+  tx(() => {
+    if (b.type === 'cargo') {
+      q.run("INSERT INTO account_movements(customer_id,type,amount,description,user_id) VALUES(?,'cargo',?,?,?)", c.id, amount, str(b.description) || 'Cargo manual', req.user.id);
+    } else {
+      if (!can(req.user, 'cash')) throw bad('Sin permiso de caja');
+      q.run("INSERT INTO account_movements(customer_id,type,amount,description,user_id) VALUES(?,'pago',?,?,?)", c.id, amount, str(b.description) || 'Pago a cuenta', req.user.id);
+      q.run("INSERT INTO cash_movements(type,category,method,amount,description,customer_id,user_id) VALUES('ingreso','Cobro cuenta corriente',?,?,?,?,?)",
+        b.method || 'Efectivo', amount, `Cobro cta. cte. ${c.name}`, c.id, req.user.id);
+    }
+  });
+  return { ok: true };
+}));
+
+// ---------- Lista de precios ----------
+export const catalog = Router();
+catalog.get('/models', perm('prices.view'), h((req) => {
+  const s = req.query.q ? `%${req.query.q}%` : '%';
+  return q.all(`SELECT m.*, (SELECT COUNT(*) FROM prices WHERE model_id=m.id) prices_count FROM models m
+    WHERE (m.brand || ' ' || m.model) LIKE ? ${req.query.brand ? 'AND m.brand=?' : ''} ORDER BY m.brand, m.model`, s, ...(req.query.brand ? [req.query.brand] : []));
+}));
+catalog.post('/models', perm('orders'), h((req) => {
+  const brand = str(req.body?.brand); const model = str(req.body?.model);
+  if (!brand || !model) throw bad('Completá marca y modelo');
+  q.run('INSERT OR IGNORE INTO models(brand,model) VALUES(?,?)', brand, model);
+  return q.get('SELECT * FROM models WHERE brand=? AND model=?', brand, model);
+}));
+catalog.put('/models/:id', perm('prices.edit'), h((req) => {
+  q.run('UPDATE models SET brand=?, model=? WHERE id=?', str(req.body?.brand), str(req.body?.model), req.params.id);
+  return { ok: true };
+}));
+catalog.delete('/models/:id', perm('prices.edit'), h((req) => { q.run('DELETE FROM models WHERE id=?', req.params.id); return { ok: true }; }));
+
+catalog.get('/services', perm('prices.view'), h(() => q.all('SELECT * FROM services ORDER BY active DESC, name')));
+catalog.post('/services', perm('prices.edit'), h((req) => {
+  const b = req.body || {};
+  if (!str(b.name)) throw bad('Falta el nombre');
+  const id = q.run('INSERT INTO services(name,warranty_days,minutes,active) VALUES(?,?,?,1)', str(b.name), num(b.warranty_days, 30), num(b.minutes, 60)).lastInsertRowid;
+  return q.get('SELECT * FROM services WHERE id=?', id);
+}));
+catalog.put('/services/:id', perm('prices.edit'), h((req) => {
+  const b = req.body || {};
+  q.run('UPDATE services SET name=?, warranty_days=?, minutes=?, active=? WHERE id=?', str(b.name), num(b.warranty_days), num(b.minutes), b.active === false || b.active === 0 ? 0 : 1, req.params.id);
+  return { ok: true };
+}));
+catalog.delete('/services/:id', perm('prices.edit'), h((req) => { q.run('DELETE FROM services WHERE id=?', req.params.id); return { ok: true }; }));
+
+const PRICE_SELECT = `SELECT p.*, m.brand, m.model, s.name service_name, s.warranty_days, pr.name product_name, pr.stock product_stock, pr.cost product_cost
+  FROM prices p LEFT JOIN models m ON m.id=p.model_id JOIN services s ON s.id=p.service_id LEFT JOIN products pr ON pr.id=p.product_id`;
+catalog.get('/prices', perm('prices.view'), h((req) => {
+  const where = []; const p = [];
+  if (req.query.model_id) { where.push('p.model_id=?'); p.push(req.query.model_id); }
+  if (req.query.brand) { where.push('m.brand=?'); p.push(req.query.brand); }
+  if (req.query.service_id) { where.push('p.service_id=?'); p.push(req.query.service_id); }
+  if (req.query.q) { where.push("(m.brand || ' ' || m.model || ' ' || s.name) LIKE ?"); p.push(`%${req.query.q}%`); }
+  return q.all(`${PRICE_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY m.brand, m.model, s.name, p.variant LIMIT 3000`, ...p);
+}));
+catalog.post('/prices', perm('prices.edit'), h((req) => {
+  const b = req.body || {};
+  if (!b.service_id) throw bad('Elegí un servicio');
+  const ex = q.get('SELECT id FROM prices WHERE model_id IS ? AND service_id=? AND variant=?', b.model_id || null, b.service_id, str(b.variant) || '');
+  if (ex) q.run("UPDATE prices SET price=?, product_id=?, updated_at=datetime('now','localtime') WHERE id=?", num(b.price), b.product_id || null, ex.id);
+  else q.run('INSERT INTO prices(model_id,service_id,variant,price,product_id) VALUES(?,?,?,?,?)', b.model_id || null, b.service_id, str(b.variant) || '', num(b.price), b.product_id || null);
+  return { ok: true };
+}));
+catalog.put('/prices/:id', perm('prices.edit'), h((req) => {
+  const b = req.body || {};
+  const cur = q.get('SELECT * FROM prices WHERE id=?', req.params.id);
+  if (!cur) throw bad('Precio no encontrado');
+  q.run("UPDATE prices SET price=?, variant=?, product_id=?, updated_at=datetime('now','localtime') WHERE id=?",
+    'price' in b ? num(b.price) : cur.price, 'variant' in b ? str(b.variant) || '' : cur.variant, 'product_id' in b ? b.product_id || null : cur.product_id, cur.id);
+  return { ok: true };
+}));
+catalog.delete('/prices/:id', perm('prices.edit'), h((req) => { q.run('DELETE FROM prices WHERE id=?', req.params.id); return { ok: true }; }));
+catalog.post('/prices/adjust', perm('prices.edit'), h((req) => {
+  const b = req.body || {};
+  const pct = num(b.percent);
+  if (!pct) throw bad('Indicá un porcentaje');
+  const round = num(b.round_to, 0);
+  const where = []; const p = [];
+  if (b.brand) { where.push('model_id IN (SELECT id FROM models WHERE brand=?)'); p.push(b.brand); }
+  if (b.service_id) { where.push('service_id=?'); p.push(b.service_id); }
+  const rows = q.all(`SELECT id, price FROM prices ${where.length ? 'WHERE ' + where.join(' AND ') : ''}`, ...p);
+  tx(() => {
+    for (const row of rows) {
+      let np = row.price * (1 + pct / 100);
+      if (round > 0) np = Math.round(np / round) * round;
+      q.run("UPDATE prices SET price=?, updated_at=datetime('now','localtime') WHERE id=?", Math.round(np * 100) / 100, row.id);
+    }
+  });
+  return { updated: rows.length };
+}));
+// Cotizador: precios del modelo + precios generales (sin modelo)
+catalog.get('/quote', perm('prices.view'), h((req) => {
+  const mid = req.query.model_id;
+  if (!mid) throw bad('Elegí un modelo');
+  return q.all(`${PRICE_SELECT} WHERE p.model_id=? OR (p.model_id IS NULL AND NOT EXISTS (SELECT 1 FROM prices p2 WHERE p2.model_id=? AND p2.service_id=p.service_id))
+    ORDER BY s.name, p.price`, mid, mid);
+}));
+catalog.get('/brands', perm('orders'), h(() => q.all('SELECT DISTINCT brand FROM models ORDER BY brand').map((r) => r.brand)));

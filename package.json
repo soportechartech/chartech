@@ -1,0 +1,20 @@
+{
+  "name": "chartech",
+  "version": "1.0.0",
+  "description": "Sistema de gestión para el servicio técnico CharTech",
+  "private": true,
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=config.env server.js",
+    "backup": "node --env-file-if-exists=config.env scripts/backup.js",
+    "reset-password": "node --env-file-if-exists=config.env scripts/reset-password.js"
+  },
+  "engines": { "node": ">=22.13" },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.21.2",
+    "nodemailer": "^6.9.16",
+    "qrcode": "^1.5.4"
+  }
+}

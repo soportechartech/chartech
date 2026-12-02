@@ -1,0 +1,6 @@
+# Los scripts de Windows se guardan tal cual (con CRLF)
+*.bat -text
+*.ps1 -text
+*.vbs -text
+*.png binary
+*.ico binary

@@ -1,0 +1,13 @@
+# Uso:  docker compose up -d     (los datos quedan en la carpeta ./data)
+services:
+  chartech:
+    build: .
+    container_name: chartech
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - TZ=America/Argentina/Buenos_Aires
+      - BACKUP_KEEP=30
+    volumes:
+      - ./data:/data

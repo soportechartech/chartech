@@ -1,0 +1,5 @@
+# Para la VPS con dominio propio: Caddy pone HTTPS gratis y automático.
+# Reemplazá chartech.tudominio.com por tu dominio (apuntado a la IP de la VPS).
+chartech.tudominio.com {
+	reverse_proxy localhost:3000
+}

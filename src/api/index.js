@@ -1,0 +1,21 @@
+import { Router } from 'express';
+import { requireAuth } from '../auth.js';
+import auth from './auth.js';
+import orders from './orders.js';
+import { customers, catalog } from './catalog.js';
+import { products, sales, suppliers, purchases } from './stock.js';
+import { r as admin } from './admin.js';
+
+const api = Router();
+api.use('/auth', auth);
+api.use(requireAuth);
+api.use('/orders', orders);
+api.use('/customers', customers);
+api.use('/catalog', catalog);
+api.use('/products', products);
+api.use('/sales', sales);
+api.use('/suppliers', suppliers);
+api.use('/purchases', purchases);
+api.use('/', admin);
+api.use((req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
+export default api;

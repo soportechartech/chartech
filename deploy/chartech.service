@@ -1,0 +1,21 @@
+# Servicio para Linux (netbook o VPS sin Docker).
+# 1) Copiá CharTech a /opt/chartech y corré "npm install --omit=dev" ahí.
+# 2) sudo cp deploy/chartech.service /etc/systemd/system/
+# 3) sudo systemctl enable --now chartech
+[Unit]
+Description=CharTech - gestion de servicio tecnico
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=chartech
+WorkingDirectory=/opt/chartech
+Environment=NODE_ENV=production
+Environment=TZ=America/Argentina/Buenos_Aires
+ExecStart=/usr/bin/node --env-file-if-exists=config.env server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
