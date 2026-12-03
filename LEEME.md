@@ -118,6 +118,8 @@ sudo tailscale up
 ```
 `tailscale up` muestra un link `https://login.tailscale.com/a/...`: abrilo en la PC o el celular, iniciá sesión con la misma cuenta y aprobá el equipo.
 
+**Importante – que no se desconecte a los 6 meses:** en <https://login.tailscale.com/admin/machines>, en la fila de la netbook tocá **⋯ → Disable key expiry**. Si no lo hacés, Tailscale pide volver a iniciar sesión cada 180 días y mientras tanto el link deja de funcionar.
+
 **3) Elegir el nombre (antes de publicar):** en <https://login.tailscale.com/admin/dns> → *Tailnet name* podés cambiar el nombre al azar (`tailXXXX`) por otro más fácil. Hacelo **ahora**: si lo cambiás después, los links ya enviados dejan de funcionar.
 
 **4) Publicar CharTech:**
@@ -132,7 +134,7 @@ La primera vez muestra otro link para **habilitar Funnel**: abrilo, aprobá y vo
 
 > - El tráfico por Funnel tiene un límite de velocidad: alcanza de sobra para el seguimiento y el uso diario; subir muchas fotos desde afuera puede ir más lento.
 > - Bonus: instalando la app **Tailscale** en tu celular con la misma cuenta podés entrar por SSH a la netbook desde cualquier lugar.
-> - Para dejar de publicar: `sudo tailscale funnel reset`.
+> - Para dejar de publicar: `sudo tailscale funnel --https=443 off` (o `sudo tailscale funnel reset`).
 > - En Windows también funciona: instalá Tailscale desde <https://tailscale.com/download/windows> y ejecutá `tailscale funnel --bg 3000` en una consola **como administrador**.
 
 ### Alternativa – Prueba rápida con Cloudflare (gratis, sin cuenta; la dirección cambia en cada reinicio)
