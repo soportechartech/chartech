@@ -6,6 +6,7 @@ import { UPLOADS_DIR, DATA_DIR } from './src/db.js';
 import { authMiddleware } from './src/auth.js';
 import api from './src/api/index.js';
 import publicPages from './src/public.js';
+import devicePages from './src/public-devices.js';
 import { scheduleBackups } from './src/backup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +23,7 @@ app.use((req, res, next) => {
 });
 app.use(authMiddleware);
 app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+app.use(devicePages);
 app.use(publicPages);
 app.use('/api', api);
 app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }));

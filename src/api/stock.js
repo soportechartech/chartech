@@ -3,15 +3,16 @@ import { Router } from 'express';
 import { q, tx } from '../db.js';
 import { h, bad, num, str, money } from '../util.js';
 import { perm, can } from '../auth.js';
+import { internalCode, barcodeOwner } from '../barcode.js';
 
 export const products = Router();
-const P_FIELDS = ['kind', 'name', 'sku', 'category', 'brand', 'compatible', 'cost', 'price', 'min_stock', 'location', 'supplier_id'];
+const P_FIELDS = ['kind', 'name', 'sku', 'barcode', 'category', 'brand', 'compatible', 'cost', 'price', 'min_stock', 'location', 'supplier_id'];
 products.get('/', perm('stock.view'), h((req) => {
   const where = ['p.active=1']; const p = [];
   if (req.query.kind) { where.push('p.kind=?'); p.push(req.query.kind); }
   if (req.query.category) { where.push('p.category=?'); p.push(req.query.category); }
   if (req.query.low) where.push('p.stock<=p.min_stock');
-  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
+  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.barcode,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
   return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY p.name LIMIT 3000`, ...p);
 }));
 products.get('/:id', perm('stock.view'), h((req) => {
@@ -23,6 +24,7 @@ products.get('/:id', perm('stock.view'), h((req) => {
 products.post('/', perm('stock.edit'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
+  if (str(b.barcode)) { const own = barcodeOwner(b.barcode); if (own) throw bad(`Ese código de barras ya lo usa ${own}`); }
   const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
   const id = tx(() => {
     const id = q.run(`INSERT INTO products(${P_FIELDS.join(',')},stock) VALUES(${P_FIELDS.map(() => '?').join(',')},?)`, ...vals, num(b.stock)).lastInsertRowid;
@@ -34,9 +36,19 @@ products.post('/', perm('stock.edit'), h((req) => {
 products.put('/:id', perm('stock.edit'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
+  if (str(b.barcode)) { const own = barcodeOwner(b.barcode, { product: Number(req.params.id) }); if (own) throw bad(`Ese código de barras ya lo usa ${own}`); }
   const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
   q.run(`UPDATE products SET ${P_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...vals, req.params.id);
   return q.get('SELECT * FROM products WHERE id=?', req.params.id);
+}));
+products.post('/:id/barcode', perm('stock.edit'), h((req) => {
+  const pr = q.get('SELECT * FROM products WHERE id=?', req.params.id);
+  if (!pr) throw bad('Producto no encontrado');
+  const code = str(req.body?.barcode) || internalCode('product', pr.id);
+  const own = barcodeOwner(code, { product: pr.id });
+  if (own) throw bad(`Ese código de barras ya lo usa ${own}`);
+  q.run('UPDATE products SET barcode=? WHERE id=?', code, pr.id);
+  return { barcode: code };
 }));
 products.delete('/:id', perm('stock.edit'), h((req) => { q.run('UPDATE products SET active=0 WHERE id=?', req.params.id); return { ok: true }; }));
 products.post('/:id/adjust', perm('stock.edit'), h((req) => {

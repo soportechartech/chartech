@@ -55,6 +55,18 @@ CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY, purchase_id IN
 CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, name TEXT, phone TEXT, date TEXT NOT NULL, time TEXT, duration INTEGER DEFAULT 30, device TEXT, reason TEXT, status TEXT DEFAULT 'pendiente', order_id INTEGER, user_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')));
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, message TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')));
 CREATE TABLE IF NOT EXISTS ai_usage(id INTEGER PRIMARY KEY, user_id INTEGER, feature TEXT, model TEXT, tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, token TEXT UNIQUE, barcode TEXT, kind TEXT NOT NULL DEFAULT 'celular', condition TEXT NOT NULL DEFAULT 'usado', brand TEXT, model TEXT, imei TEXT, imei2 TEXT, serial TEXT, storage TEXT, ram TEXT, color TEXT, battery INTEGER, grade TEXT, cpu TEXT, disk TEXT, screen TEXT, specs TEXT, includes TEXT, notes TEXT, public_notes TEXT,
+  origin TEXT NOT NULL DEFAULT 'proveedor', supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL, seller_customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, origin_order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL, origin_device_id INTEGER, purchase_cost REAL DEFAULT 0, purchase_date TEXT, purchase_paid INTEGER DEFAULT 0, purchase_cash_id INTEGER,
+  price REAL DEFAULT 0, status TEXT NOT NULL DEFAULT 'preparacion', location TEXT, warranty_days INTEGER,
+  reserved_customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, reserved_until TEXT, reserved_note TEXT, deposit REAL DEFAULT 0,
+  customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, sold_at TEXT, sale_price REAL, sale_discount REAL DEFAULT 0, sale_total REAL, sale_method TEXT, sale_fee REAL DEFAULT 0, trade_in_value REAL DEFAULT 0, trade_in_device_id INTEGER, warranty_until TEXT, sold_by INTEGER, sale_cash_ids TEXT, sale_note TEXT,
+  listed_at TEXT, user_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')), updated_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS device_costs(id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, kind TEXT NOT NULL DEFAULT 'otro', description TEXT NOT NULL, product_id INTEGER REFERENCES products(id) ON DELETE SET NULL, price_id INTEGER, qty REAL DEFAULT 1, amount REAL DEFAULT 0, cash_id INTEGER, stock_applied INTEGER DEFAULT 0, user_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS device_photos(id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, filename TEXT NOT NULL, public INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS device_events(id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE, type TEXT, message TEXT, user_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_devices_status ON devices(status);
+CREATE INDEX IF NOT EXISTS ix_device_costs ON device_costs(device_id);
+CREATE INDEX IF NOT EXISTS ix_device_events ON device_events(device_id);
 CREATE INDEX IF NOT EXISTS ix_ai_usage_date ON ai_usage(created_at);
 CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status_id);
 CREATE INDEX IF NOT EXISTS ix_orders_customer ON orders(customer_id);
@@ -85,8 +97,8 @@ export const DEFAULT_SETTINGS = {
   ].join('\n'),
   checklist_items: ['Enciende', 'Pantalla / táctil', 'Cámara trasera', 'Cámara frontal', 'Face ID / Huella', 'Carga', 'Parlante / audio', 'Micrófono', 'Señal / SIM', 'WiFi / Bluetooth', 'Botones', 'Vibración'],
   payment_methods: ['Efectivo', 'Transferencia', 'Mercado Pago', 'Tarjeta de débito', 'Tarjeta de crédito'],
-  income_categories: ['Reparaciones', 'Venta de accesorios', 'Cobro cuenta corriente', 'Otros ingresos'],
-  expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Otros gastos'],
+  income_categories: ['Reparaciones', 'Venta de accesorios', 'Venta de equipos', 'Cobro cuenta corriente', 'Otros ingresos'],
+  expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Compra de equipos', 'Comisiones de cobro', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Otros gastos'],
   part_categories: ['Módulos / Pantallas', 'Baterías', 'Pines de carga', 'Cámaras', 'Tapas', 'Flex', 'Otros'],
   accessory_categories: ['Fundas', 'Vidrios templados', 'Cargadores', 'Cables', 'Auriculares', 'Soportes', 'Otros'],
   variants: ['Original', 'OLED', 'Incell', 'Genérico'],
@@ -94,6 +106,12 @@ export const DEFAULT_SETTINGS = {
   tpl_quote: 'Hola! 👋 Te paso el presupuesto para tu {equipo}:\n{items}\n*Total: {total}*\nValidez: {validez} días. Te esperamos en {negocio} ({direccion}). Horario: {horario}.',
   tpl_appointment: 'Hola {cliente}! Te recordamos tu turno en {negocio} el {fecha} a las {hora}. Dirección: {direccion}. ¡Te esperamos!',
   email_footer: 'Gracias por confiar en nosotros.',
+  device_warranty_new: 180, device_warranty_used: 90,
+  device_sale_terms: 'El equipo se entrega funcionando y revisado. La garantía cubre fallas de funcionamiento no causadas por mal uso. No cubre golpes, humedad, pantallas o vidrios rotos, ni equipos abiertos por terceros. Para hacerla válida presentá este comprobante.',
+  payment_fees: { 'Mercado Pago': 0, 'Tarjeta de débito': 0, 'Tarjeta de crédito': 0 },
+  device_kinds: ['Celular', 'Computadora', 'Notebook', 'Tablet', 'Otro'],
+  tpl_device: '📱 *{equipo}*\n{detalle}\n💲 *Precio: {precio}*\n🛡️ Garantía: {garantia_dias} días\nFotos y detalles: {link}\n{negocio} · {direccion}',
+  label_size: '50x25', label_fields: ['name', 'price', 'imei', 'grade', 'logo'],
   ai_enabled: true, ai_api_key: '', ai_model: '', ai_roles: ['tecnico', 'mostrador'], ai_instructions: '', ai_photos: true,
   smtp_host: '', smtp_port: 587, smtp_secure: false, smtp_user: '', smtp_pass: '', smtp_from: '',
 };
@@ -123,8 +141,20 @@ const DEFAULT_MODELS = {
   Xiaomi: ['Redmi 13C', 'Redmi 14C', 'Redmi Note 13', 'Redmi Note 14', 'Poco X6'],
 };
 
+function addColumn(table, col, def) {
+  if (!q.all(`PRAGMA table_info(${table})`).some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+
 export function migrate() {
   db.exec(SCHEMA);
+  addColumn('products', 'barcode', 'TEXT');
+  addColumn('cash_movements', 'device_id', 'INTEGER');
+  db.exec('CREATE INDEX IF NOT EXISTS ix_products_barcode ON products(barcode); CREATE INDEX IF NOT EXISTS ix_devices_barcode ON devices(barcode); CREATE INDEX IF NOT EXISTS ix_cash_device ON cash_movements(device_id);');
+  // categorías nuevas para quien ya tenía el sistema instalado
+  for (const [k, v] of [['income_categories', 'Venta de equipos'], ['expense_categories', 'Compra de equipos'], ['expense_categories', 'Comisiones de cobro']]) {
+    const row = q.get('SELECT value FROM settings WHERE key=?', k);
+    if (row) { try { const arr = JSON.parse(row.value); if (Array.isArray(arr) && !arr.includes(v)) { arr.splice(Math.max(0, arr.length - 1), 0, v); q.run('UPDATE settings SET value=? WHERE key=?', JSON.stringify(arr), k); } } catch {} }
+  }
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, JSON.stringify(v));
   if (!q.get('SELECT COUNT(*) n FROM statuses').n) {

@@ -5,8 +5,8 @@ import { HttpError } from './util.js';
 
 // Permisos por rol. El admin puede todo.
 export const ROLE_PERMS = {
-  tecnico: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties'],
-  mostrador: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'sales', 'cash', 'accounts', 'suppliers.view'],
+  tecnico: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'devices.view'],
+  mostrador: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'sales', 'cash', 'accounts', 'suppliers.view', 'devices.view', 'devices.sell'],
 };
 export const ROLES = { admin: 'Administrador', tecnico: 'Técnico', mostrador: 'Mostrador' };
 export const can = (u, p) => !!u && (u.role === 'admin' || (ROLE_PERMS[u.role] || []).includes(p));

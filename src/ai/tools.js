@@ -8,6 +8,7 @@ import { can } from '../auth.js';
 import { getSettings, waLink } from '../util.js';
 import { ORDER_SELECT, withBalance, orderItems } from '../orders-core.js';
 import { computeReport } from '../api/admin.js';
+import { enrich as enrichDevice, deviceStats, ORIGINS, DSTATUS } from '../api/devices.js';
 
 export const today = () => q.get("SELECT date('now','localtime') d").d;
 const dev = (o) => [o.brand, o.model].filter(Boolean).join(' ') || 'Equipo';
@@ -99,8 +100,8 @@ export function partsFor(modelo, limit = 15) {
 
 // ---------- Consulta SQL de solo lectura (solo administradores) ----------
 let roDb = null;
-const SECRET_COLS = new Set(['password_hash', 'token', 'unlock_code', 'phone', 'email', 'dni', 'address']);
-const SECRET_RE = /\b(sessions|settings|password_hash|token|unlock_code|phone|email|dni|address|ai_usage)\b/i;
+const SECRET_COLS = new Set(['password_hash', 'token', 'unlock_code', 'phone', 'email', 'dni', 'address', 'imei', 'imei2', 'serial', 'barcode']);
+const SECRET_RE = /\b(sessions|settings|password_hash|token|unlock_code|phone|email|dni|address|ai_usage|imei|imei2|serial)\b/i;
 function readOnlyDb() {
   if (!roDb) roDb = new DatabaseSync(DB_FILE, { readOnly: true });
   return roDb;
@@ -223,6 +224,38 @@ export function toolsFor(user, ctx) {
     return { cantidad: Math.min(rows.length, 100), hay_mas: rows.length > 100, productos: rows.slice(0, 100).map((r) => ({
       id: r.id, tipo: r.kind, nombre: r.name, sku: r.sku || null, categoria: r.category || null, compatible: r.compatible || null, stock: r.stock, minimo: r.min_stock,
       precio_venta: r.price, ...(costs ? { costo: r.cost } : {}), ubicacion: r.location || null, proveedor: r.supplier || null })) };
+  });
+
+  add('devices.view', 'equipos_en_venta', 'Consulta los equipos a la venta (celulares nuevos y usados, computadoras, tablets): estado, precio, características y días a la venta. También los vendidos.' + (can(user, 'devices.cost') ? ' Incluye costo total (compra + repuestos + mano de obra + gastos) y ganancia.' : ''), O({
+    texto: S('Marca, modelo, color, almacenamiento o código EQ-xxxxx (opcional)'),
+    estado: { type: 'string', enum: ['stock', 'preparacion', 'venta', 'reservado', 'vendido'], description: 'stock = todo lo que no se vendió (opcional; por defecto stock)' },
+    tipo: { type: 'string', enum: ['celular', 'computadora', 'notebook', 'tablet', 'otro'], description: 'opcional' },
+    condicion: { type: 'string', enum: ['nuevo', 'usado'], description: 'opcional' },
+  }), (a) => {
+    const where = []; const p = [];
+    const st = a.estado || 'stock';
+    if (st === 'stock') where.push("d.status IN ('preparacion','venta','reservado')"); else { where.push('d.status=?'); p.push(st); }
+    if (a.tipo) { where.push('d.kind=?'); p.push(a.tipo); }
+    if (a.condicion) { where.push('d.condition=?'); p.push(a.condicion); }
+    if (a.texto) { where.push("(d.code || ' ' || COALESCE(d.brand,'') || ' ' || COALESCE(d.model,'') || ' ' || COALESCE(d.color,'') || ' ' || COALESCE(d.storage,'')) LIKE ?"); p.push(like(a.texto)); }
+    const costs = can(user, 'devices.cost');
+    const rows = q.all(`SELECT d.*, c.name customer_name, rc.name reserved_name, COALESCE((SELECT SUM(qty*amount) FROM device_costs WHERE device_id=d.id),0) extra_cost
+      FROM devices d LEFT JOIN customers c ON c.id=d.customer_id LEFT JOIN customers rc ON rc.id=d.reserved_customer_id WHERE ${where.join(' AND ')} ORDER BY COALESCE(d.sold_at,d.created_at) DESC LIMIT 101`, ...p).map(enrichDevice);
+    return { cantidad: Math.min(rows.length, 100), hay_mas: rows.length > 100, equipos: rows.slice(0, 100).map((d) => ({
+      id: d.id, codigo: d.code, link: `#/equipos/${d.id}`, equipo: d.name, tipo: d.kind, condicion: d.condition, estado: DSTATUS[d.status], almacenamiento: d.storage || null, ram: d.ram || null, color: d.color || null,
+      bateria: d.battery ?? null, grado: d.grade || null, procesador: d.cpu || null, disco: d.disk || null, precio_venta: d.price, dias: d.days,
+      ...(d.status === 'reservado' ? { reservado_por: d.reserved_name, sena: d.deposit } : {}),
+      ...(d.status === 'vendido' ? { vendido_a: d.customer_name || 'Consumidor final', fecha_venta: d.sold_at, total_venta: d.sale_total } : {}),
+      ...(costs ? { origen: ORIGINS[d.origin], costo_compra: d.purchase_cost, otros_costos: d.extra_cost, costo_total: d.total_cost, comision: d.sale_fee || 0,
+        ...(d.status === 'vendido' ? { ganancia: d.profit, margen_pct: d.margin } : { ganancia_si_se_vende_al_precio: d.potential_profit }) } : {}),
+    })) };
+  });
+
+  add('devices.cost', 'ganancia_equipos', 'Resumen de la venta de equipos en un período: cantidad vendida, facturado, costo, comisiones, ganancia y margen, por tipo y por origen, ganancia por mes (últimos 12), stock actual valorizado y equipos que llevan mucho tiempo a la venta.', O({
+    desde: S('Fecha AAAA-MM-DD (por defecto, inicio del mes)'), hasta: S('Fecha AAAA-MM-DD (por defecto, hoy)'),
+  }), (a) => {
+    const t = q.get("SELECT date('now','localtime') d").d;
+    return deviceStats(a.desde || t.slice(0, 8) + '01', a.hasta || t);
   });
 
   add('stock.view', 'sugerir_compras', 'Calcula qué repuestos y accesorios conviene reponer: stock actual, mínimo, consumo de los últimos 30 y 90 días y cantidad sugerida, agrupado por proveedor.', O({

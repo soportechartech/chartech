@@ -6,6 +6,8 @@ import { perm, can, hashPw, ROLES } from '../auth.js';
 import { ORDER_SELECT, withBalance } from '../orders-core.js';
 import { sendMail, emailConfigured } from '../mailer.js';
 import { backupNow, listBackups, backupPath } from '../backup.js';
+import { lookupCode } from '../barcode.js';
+import { deviceStats } from './devices.js';
 
 export const r = Router();
 const today = () => q.get("SELECT date('now','localtime') d").d;
@@ -88,6 +90,25 @@ r.get('/warranties', perm('warranties'), h((req) => {
   });
 }));
 
+// Garantías de equipos vendidos
+r.get('/warranties/devices', perm('warranties'), h((req) => {
+  const st = req.query.state || 'active';
+  const cond = st === 'expired' ? "d.warranty_until < date('now','localtime')"
+    : st === 'expiring' ? "d.warranty_until BETWEEN date('now','localtime') AND date('now','localtime','+7 days')"
+      : st === 'all' ? '1=1' : "d.warranty_until >= date('now','localtime')";
+  return q.all(`SELECT d.id,d.code,d.kind,d.condition,d.brand,d.model,d.imei,d.serial,d.sold_at,d.sale_total,d.warranty_days,d.warranty_until,c.name customer_name,c.phone customer_phone
+    FROM devices d LEFT JOIN customers c ON c.id=d.customer_id WHERE d.status='vendido' AND d.warranty_until IS NOT NULL AND ${cond} ORDER BY d.warranty_until ${st === 'expired' ? 'DESC' : 'ASC'} LIMIT 500`);
+}));
+
+// Código de barras escaneado: ¿qué es?
+r.get('/barcode/:code', h((req) => {
+  const f = lookupCode(req.params.code);
+  if (!f) return { found: false };
+  const need = { product: 'stock.view', device: 'devices.view', order: 'orders' }[f.type];
+  if (!can(req.user, need)) return { found: false, forbidden: true };
+  return { found: true, ...f };
+}));
+
 // ---------- Panel de inicio ----------
 r.get('/dashboard', h((req) => {
   const t = today();
@@ -121,7 +142,7 @@ export function computeReport(from, to) {
     FROM orders o JOIN statuses s ON s.id=o.status_id WHERE s.kind='delivered' AND date(o.delivered_at) BETWEEN ? AND ?`, from, to);
   const repairs = delivered.reduce((a, o) => ({ n: a.n + 1, total: a.total + o.total, cost: a.cost + o.cost }), { n: 0, total: 0, cost: 0 });
   const salesTot = R('SELECT COUNT(*) n, COALESCE(SUM(s.total),0) total, COALESCE(SUM((SELECT SUM(qty*unit_cost) FROM sale_items WHERE sale_id=s.id)),0) cost FROM sales s WHERE date(s.created_at) BETWEEN ? AND ?');
-  const expensesOp = R("SELECT COALESCE(SUM(amount),0) v FROM cash_movements WHERE type='egreso' AND category NOT IN ('Compra de repuestos','Compra de accesorios') AND date(created_at) BETWEEN ? AND ?").v;
+  const expensesOp = R("SELECT COALESCE(SUM(amount),0) v FROM cash_movements WHERE type='egreso' AND category NOT IN ('Compra de repuestos','Compra de accesorios','Compra de equipos') AND device_id IS NULL AND date(created_at) BETWEEN ? AND ?").v;
   const daily = q.all("SELECT date(created_at) d, SUM(CASE WHEN type='ingreso' THEN amount ELSE 0 END) ingresos, SUM(CASE WHEN type='egreso' THEN amount ELSE 0 END) egresos FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? GROUP BY d ORDER BY d", from, to);
   const byMethod = q.all("SELECT COALESCE(method,'Efectivo') k, SUM(amount) v FROM cash_movements WHERE type='ingreso' AND date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY v DESC", from, to);
   const incomeByCat = q.all("SELECT category k, SUM(amount) v FROM cash_movements WHERE type='ingreso' AND date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY v DESC", from, to);
@@ -134,8 +155,10 @@ export function computeReport(from, to) {
     FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN users u ON u.id=o.technician_id WHERE s.kind='delivered' AND date(o.delivered_at) BETWEEN ? AND ? GROUP BY k ORDER BY n DESC`, from, to);
   const created = R('SELECT COUNT(*) n FROM orders WHERE date(created_at) BETWEEN ? AND ?').n;
   const topBrands = q.all("SELECT COALESCE(brand,'—') k, COUNT(*) n FROM orders WHERE date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY n DESC LIMIT 8", from, to);
-  const grossProfit = (repairs.total - repairs.cost) + (salesTot.total - salesTot.cost);
-  return { from, to, cash, repairs, sales: salesTot, expensesOp, grossProfit, netProfit: grossProfit - expensesOp, daily, byMethod, incomeByCat, expByCat, topServices, topProducts, byTech, created, topBrands,
+  const dv = deviceStats(from, to).sold;
+  const devices = { n: dv.n, total: dv.revenue, cost: dv.cost, fees: dv.fees, profit: dv.profit };
+  const grossProfit = (repairs.total - repairs.cost) + (salesTot.total - salesTot.cost) + devices.profit;
+  return { from, to, cash, repairs, sales: salesTot, devices, expensesOp, grossProfit, netProfit: grossProfit - expensesOp, daily, byMethod, incomeByCat, expByCat, topServices, topProducts, byTech, created, topBrands,
     avgTicket: repairs.n ? repairs.total / repairs.n : 0 };
 }
 
@@ -144,11 +167,13 @@ r.get('/notifications', h(() => ({ unread: q.get('SELECT COUNT(*) n FROM notific
 r.post('/notifications/read', h(() => { q.run('UPDATE notifications SET read=1 WHERE read=0'); return { ok: true }; }));
 r.get('/search', h((req) => {
   const s = `%${req.query.q || ''}%`;
-  if (!req.query.q || String(req.query.q).length < 2) return { orders: [], customers: [], products: [] };
+  if (!req.query.q || String(req.query.q).length < 2) return { orders: [], customers: [], products: [], devices: [] };
   return {
+    exact: lookupCode(req.query.q),
+    devices: can(req.user, 'devices.view') ? q.all("SELECT id,code,brand,model,condition,price,status,imei FROM devices WHERE status<>'baja' AND (code LIKE ? OR brand || ' ' || COALESCE(model,'') LIKE ? OR imei LIKE ? OR serial LIKE ? OR barcode LIKE ?) ORDER BY (status='vendido'), id DESC LIMIT 6", s, s, s, s, s) : [],
     orders: can(req.user, 'orders') ? q.all(`${ORDER_SELECT} WHERE o.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR o.imei LIKE ? OR o.model LIKE ? ORDER BY o.id DESC LIMIT 8`, s, s, s, s, s).map(withBalance) : [],
     customers: can(req.user, 'customers') ? q.all('SELECT id,name,phone FROM customers WHERE name LIKE ? OR phone LIKE ? OR dni LIKE ? ORDER BY id DESC LIMIT 6', s, s, s) : [],
-    products: can(req.user, 'stock.view') ? q.all('SELECT id,name,kind,stock,price FROM products WHERE active=1 AND (name LIKE ? OR sku LIKE ? OR compatible LIKE ?) LIMIT 6', s, s, s) : [],
+    products: can(req.user, 'stock.view') ? q.all('SELECT id,name,kind,stock,price FROM products WHERE active=1 AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR compatible LIKE ?) LIMIT 6', s, s, s, s) : [],
   };
 }));
 
