@@ -25,6 +25,10 @@ export async function settings(el, _, query) {
         <label class="f">Garantía por defecto (días)<input name="default_warranty_days" data-num value="${s.default_warranty_days}"><small>Si el servicio no define una propia</small></label>
         <label class="f">Validez del presupuesto (días)<input name="budget_validity_days" data-num value="${s.budget_validity_days}"></label>
         <label class="f">Código de país WhatsApp<input name="wa_country" value="${esc(s.wa_country)}"><small>549 = Argentina (celulares)</small></label><div></div>
+        <label class="f">Mano de obra (%)<input name="labor_pct" data-num value="${s.labor_pct ?? 100}"><small>100 % = igual al repuesto + envío</small></label>
+        <label class="f">Envío del repuesto ($)<input name="shipping_cost" data-num value="${s.shipping_cost ?? 0}"><small>Se suma al repuesto antes de calcular</small></label>
+        <label class="f">Redondear precios hacia arriba a ($)<input name="price_round_step" data-num value="${s.price_round_step ?? 5000}"><small>0 = sin redondeo</small></label>
+        <div class="small muted" style="align-self:center">Ejemplo: repuesto $15.000 + envío $4.000 = $19.000; mano de obra 100 % = $19.000; total $38.000 → <b>$40.000</b>. Para aplicar cambios a los precios ya calculados usá “Recalcular mano de obra” en la Lista de precios.</div>
         <label class="f spanall">Dirección pública (para el link de seguimiento)<input name="public_url" value="${esc(s.public_url)}" placeholder="https://chartech.tudominio.com"><small>Dejalo vacío mientras lo uses solo en el local. Para que tus clientes vean el seguimiento desde su casa, seguí la guía “Acceso desde internet” del LEEME.</small></label></form></div></div>
       <div class="card"><div class="card-h"><h3>Condiciones impresas en la orden</h3></div><div class="card-b"><textarea id="terms" style="min-height:170px">${esc(s.order_terms)}</textarea><div class="small muted mt-s">Una condición por línea. Podés usar {validez}.</div></div></div></div></div>${saveBtn}`;
       bindSave(() => ({ ...formData($('#f')), ...formData($('#f2')), order_terms: $('#terms').value }));

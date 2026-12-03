@@ -76,6 +76,7 @@ export const DEFAULT_SETTINGS = {
   public_url: '',
   wa_country: '549',
   default_warranty_days: 30,
+  labor_pct: 100, shipping_cost: 0, price_round_step: 5000, // cálculo de precios de reparaciones
   budget_validity_days: 7,
   order_terms: [
     'El presupuesto tiene una validez de {validez} días.',

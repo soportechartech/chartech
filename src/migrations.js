@@ -27,6 +27,16 @@ export const MIGRATIONS = [
       db.exec('CREATE INDEX IF NOT EXISTS idx_orders_imei ON orders(imei)');
     },
   },
+  {
+    version: 2,
+    name: 'Lista de precios: cálculo automático (repuesto + envío + mano de obra %)',
+    up(db, h) {
+      // Si part_cost tiene valor, el precio se calcula; si es NULL el precio es manual como hasta ahora
+      h.addColumn('prices', 'part_cost', 'REAL');
+      h.addColumn('prices', 'shipping_cost', 'REAL');
+      h.addColumn('prices', 'labor_pct', 'REAL'); // NULL = usa el porcentaje general de Configuración
+    },
+  },
 ];
 
 const pad = (n) => String(n).padStart(2, '0');

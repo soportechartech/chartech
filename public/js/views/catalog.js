@@ -67,10 +67,27 @@ export async function quote(el, _, query) {
 export async function prices(el, _, query) {
   const edit = can('prices.edit');
   let tab = query.tab || 'precios';
-  el.innerHTML = pageHead('Lista de precios', 'Precios por modelo y tipo de arreglo. Se usan en el cotizador, las órdenes y los presupuestos.', edit ? `<button class="btn" id="adj">${icon('up')} Ajuste masivo %</button>` : '') + `
+  el.innerHTML = pageHead('Lista de precios', 'Precios por modelo y tipo de arreglo. Se usan en el cotizador, las órdenes y los presupuestos.', edit ? `<button class="btn" id="rc">${icon('up')} Recalcular mano de obra</button> <button class="btn" id="adj">${icon('up')} Ajuste masivo %</button>` : '') + `
     <div class="tabs">${[['precios', 'Precios por modelo'], ['todos', 'Ver todos'], ['modelos', 'Modelos'], ['servicios', 'Tipos de arreglo']].map(([k, l]) => `<a data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="pc"></div>`;
-  const [models, services] = await Promise.all([api.get('/catalog/models'), api.get('/catalog/services')]);
+  const [models, services, pd] = await Promise.all([api.get('/catalog/models'), api.get('/catalog/services'), edit ? api.get('/catalog/pricing') : null]);
   const variants = state.settings.variants || [];
+  // Misma fórmula que el servidor (src/pricing.js), solo para la vista previa
+  const calc = (part, ship, pct) => { const base = part + ship; const labor = Math.round(base * pct) / 100; const sub = base + labor; const st = pd.price_round_step; return { base, labor, sub, price: st > 0 ? Math.ceil(sub / st - 1e-9) * st : Math.ceil(sub - 1e-9) }; };
+  const calcInfo = (p) => (p.part_cost != null ? `<span class="badge" title="Repuesto ${money(p.part_cost)} + envío ${money(p.shipping_cost ?? pd.shipping_cost)} + mano de obra ${p.labor_pct ?? pd.labor_pct}%${p.labor_pct == null ? ' (general)' : ''}">auto</span>` : '');
+  // Calculadora: repuesto + envío + mano de obra %, redondeo hacia arriba
+  const calcModal = ({ title, cur = {}, onSave, onManual }) => modal({ title, body: `<form class="fg c3" id="cf">
+      <label class="f">Repuesto (costo)<input name="part_cost" inputmode="decimal" value="${cur.part_cost ?? cur.product_cost ?? ''}" placeholder="Ej: 15.000" autofocus></label>
+      <label class="f">Envío<input name="shipping_cost" inputmode="decimal" value="${cur.shipping_cost ?? ''}" placeholder="${pd.shipping_cost} (general)"></label>
+      <label class="f">Mano de obra %<input name="labor_pct" inputmode="decimal" value="${cur.labor_pct ?? ''}" placeholder="${pd.labor_pct} (general)"></label></form>
+      <div id="cprev" class="mt"></div><div class="small muted mt-s">Vacío = usa el valor general de Configuración (${money(pd.shipping_cost)} de envío, ${pd.labor_pct}% de mano de obra, redondeo hacia arriba a ${pd.price_round_step ? money(pd.price_round_step) : '$1'}).</div>`,
+    onMount: (m) => {
+      const f = $('#cf', m.el || m);
+      const upd = () => { const d = formData(f); const part = num(d.part_cost); const ship = d.shipping_cost === '' ? pd.shipping_cost : num(d.shipping_cost); const pct = d.labor_pct === '' ? pd.labor_pct : num(d.labor_pct); const c = calc(part, ship, pct);
+        $('#cprev', m.el || m).innerHTML = `<div class="list" style="border:1px solid var(--border);border-radius:10px"><div class="li" style="padding:6px 12px"><span class="grow">Repuesto + envío</span><span class="num">${money(c.base)}</span></div><div class="li" style="padding:6px 12px"><span class="grow">Mano de obra (${pct}%)</span><span class="num">${money(c.labor)}</span></div><div class="li" style="padding:6px 12px"><span class="grow">Total</span><span class="num">${money(c.sub)}</span></div><div class="li" style="padding:8px 12px"><b class="grow">Precio al cliente</b><b class="num" style="font-size:17px">${money(c.price)}</b></div></div>`; };
+      f.oninput = upd; upd();
+    },
+    actions: [...(onManual ? [{ label: 'Pasar a precio manual', onClick: onManual }] : []), { label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async (m) => { const d = formData($('#cf', m)); if (d.part_cost === '') { toast('Indicá el costo del repuesto', 'err'); return false; }
+      await onSave({ part_cost: num(d.part_cost), shipping_cost: d.shipping_cost === '' ? null : num(d.shipping_cost), labor_pct: d.labor_pct === '' ? null : num(d.labor_pct) }); } }] });
   const views = {
     async precios() {
       const box = $('#pc');
@@ -86,7 +103,7 @@ export async function prices(el, _, query) {
         g.innerHTML = `<div class="card"><div class="card-h"><h3>${general ? 'Precios generales' : `${esc(model.brand)} ${esc(model.model)}`}</h3><span class="small muted">${edit ? 'Escribí el precio y se guarda solo. Vacío = sin precio.' : ''}</span></div><div class="tbl-wrap"><table class="t"><thead><tr><th>Arreglo</th><th>Variante / calidad</th><th class="r">Precio</th><th>Repuesto vinculado</th><th>Actualizado</th></tr></thead><tbody>
         ${act.map((s) => { const ps = rows.filter((p) => p.service_id === s.id); const lines = ps.length ? ps : [{ service_id: s.id, variant: '', price: '' }];
           return lines.map((p, i) => `<tr><td>${i === 0 ? `<b>${esc(s.name)}</b>` : ''}</td><td>${p.id || !edit ? esc(p.variant || '—') : `<select data-v="${s.id}" style="width:auto">${opts(['', ...variants].map((v) => [v, v || 'Única']), '')}</select>`}</td>
-            <td class="r">${edit ? `<input data-sid="${s.id}" data-pid="${p.id || ''}" data-var="${esc(p.variant || '')}" value="${p.price === '' ? '' : p.price}" inputmode="decimal" placeholder="—" style="width:120px;text-align:right">` : money(p.price)}</td>
+            <td class="r" style="white-space:nowrap">${edit ? `${calcInfo(p)} <input data-sid="${s.id}" data-pid="${p.id || ''}" data-var="${esc(p.variant || '')}" value="${p.price === '' ? '' : p.price}" inputmode="decimal" placeholder="—" style="width:120px;text-align:right"> <button class="btn sm ghost icon" data-calc="${s.id}" data-pid="${p.id || ''}" title="Calcular: repuesto + envío + mano de obra">${icon('calc', 14)}</button>` : money(p.price)}</td>
             <td>${p.id ? `${p.product_name ? `<span class="badge">${icon('box', 12)} ${esc(p.product_name)} · stock ${p.product_stock}</span>` : '<span class="faint small">—</span>'}${edit && can('stock.view') ? ` <button class="btn sm ghost icon" data-link="${p.id}" title="Vincular repuesto">${icon('link', 14)}</button>` : ''}` : ''}</td>
             <td class="small muted">${p.updated_at ? fdate(p.updated_at) : ''}</td></tr>`).join('') + (edit && ps.length ? `<tr><td></td><td colspan="4"><button class="btn sm ghost" data-addv="${s.id}">${icon('plus', 14)} Otra variante</button></td></tr>` : ''); }).join('')}
         </tbody></table></div></div>`;
@@ -101,6 +118,17 @@ export async function prices(el, _, query) {
             else { await api.post('/catalog/prices', { model_id: general ? null : model.id, service_id: inp.dataset.sid, variant, price: num(inp.value) }); draw(); }
             toast('Precio guardado');
           } catch (e) { fail(e); }
+        });
+        $$('[data-calc]', g).forEach((b) => b.onclick = () => {
+          const cur = rows.find((r) => String(r.id) === b.dataset.pid) || {};
+          const sname = services.find((s) => String(s.id) === b.dataset.calc)?.name || '';
+          calcModal({ title: `Calcular precio · ${sname}`, cur,
+            onManual: cur.part_cost != null ? async () => { await api.put(`/catalog/prices/${cur.id}`, { part_cost: null }); toast('Ahora el precio es manual'); draw(); } : null,
+            onSave: async (d) => {
+              if (cur.id) await api.put(`/catalog/prices/${cur.id}`, d);
+              else { const sel = $(`[data-v="${b.dataset.calc}"]`, g); await api.post('/catalog/prices', { model_id: general ? null : model.id, service_id: b.dataset.calc, variant: sel ? sel.value : '', ...d }); }
+              toast('Precio calculado y guardado'); draw();
+            } });
         });
         $$('[data-addv]', g).forEach((b) => b.onclick = () => modal({ title: 'Nueva variante', body: `<form class="fg c2" id="nv"><label class="f">Variante<input name="variant" list="dlv" placeholder="Ej: OLED"><datalist id="dlv">${variants.map((v) => `<option value="${esc(v)}">`).join('')}</datalist></label><label class="f">Precio<input name="price" data-num inputmode="decimal"></label></form>`,
           actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (m) => { const d = formData($('#nv', m)); await api.post('/catalog/prices', { model_id: general ? null : model.id, service_id: b.dataset.addv, ...d }); draw(); } }] }));
@@ -146,9 +174,18 @@ export async function prices(el, _, query) {
     },
   };
   $$('.tabs a').forEach((a) => a.onclick = () => { tab = a.dataset.t; $$('.tabs a').forEach((x) => x.classList.toggle('on', x === a)); views[tab](); });
-  if ($('#adj')) $('#adj').onclick = () => modal({ title: 'Ajuste masivo de precios', body: `<p class="muted" style="margin-top:0">Ideal para actualizar por inflación o por cambio del dólar.</p><form class="fg c2" id="aj">
+  if ($('#adj')) $('#adj').onclick = () => modal({ title: 'Ajuste masivo de precios', body: `<p class="muted" style="margin-top:0">Ideal para actualizar por inflación o por cambio del dólar. Los precios con cálculo automático no se tocan: para esos usá “Recalcular mano de obra”.</p><form class="fg c2" id="aj">
     <label class="f">Porcentaje<input name="percent" data-num placeholder="Ej: 10 o -5"></label><label class="f">Redondear a<select name="round_to">${opts([[0, 'Sin redondeo'], [100, '$100'], [500, '$500'], [1000, '$1.000']], 500)}</select></label>
     <label class="f">Solo marca<select name="brand">${opts([...new Set(models.map((m) => m.brand))], '', { empty: 'Todas' })}</select></label><label class="f">Solo arreglo<select name="service_id">${opts(services.map((s) => [s.id, s.name]), '', { empty: 'Todos' })}</select></label></form>`,
   actions: [{ label: 'Cancelar' }, { label: 'Aplicar ajuste', cls: 'primary', onClick: async (m) => { const d = formData($('#aj', m)); if (!d.percent) { toast('Indicá el porcentaje', 'err'); return false; } if (!await confirmBox(`¿Aplicar ${d.percent > 0 ? '+' : ''}${d.percent}% a los precios seleccionados?`)) return false; const r = await api.post('/catalog/prices/adjust', d); toast(`${r.updated} precios actualizados`); views[tab](); } }] });
+  if ($('#rc')) $('#rc').onclick = () => modal({ title: 'Recalcular precios automáticos', body: `<p class="muted" style="margin-top:0">Actualiza los precios que tienen cálculo automático (marcados <span class="badge">auto</span>). Los precios escritos a mano no se tocan.</p><form class="fg c2" id="rf">
+    <label class="f">Nuevo % de mano de obra<input name="labor_pct" inputmode="decimal" placeholder="Vacío = no cambiar"><small>General actual: ${pd.labor_pct}%</small></label>
+    <label class="f">Nuevo envío<input name="shipping_cost" inputmode="decimal" placeholder="Vacío = no cambiar"><small>General actual: ${money(pd.shipping_cost)}</small></label>
+    <label class="f">Actualizar costo de repuestos %<input name="part_pct" inputmode="decimal" placeholder="Ej: 10 (inflación)"></label><div></div>
+    <label class="f">Solo marca<select name="brand">${opts([...new Set(models.map((m) => m.brand))], '', { empty: 'Todas' })}</select></label><label class="f">Solo arreglo<select name="service_id">${opts(services.map((s) => [s.id, s.name]), '', { empty: 'Todos' })}</select></label></form>`,
+  actions: [{ label: 'Cancelar' }, { label: 'Recalcular', cls: 'primary', onClick: async (m) => { const d = formData($('#rf', m));
+    const body = { brand: d.brand, service_id: d.service_id, labor_pct: d.labor_pct === '' ? null : num(d.labor_pct), shipping_cost: d.shipping_cost === '' ? null : num(d.shipping_cost), part_pct: d.part_pct === '' ? 0 : num(d.part_pct) };
+    if (!await confirmBox('¿Recalcular los precios automáticos seleccionados?')) return false;
+    const r = await api.post('/catalog/prices/recalc', body); toast(`${r.updated} precios revisados, ${r.changed} cambiaron`); views[tab](); } }] });
   views[tab]();
 }

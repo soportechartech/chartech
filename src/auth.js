@@ -60,7 +60,7 @@ export const loginOk = (key) => attempts.delete(key);
 // Solo quien tiene el permiso "finance" (administrador) ve costos, ganancias y rentabilidad.
 // Este middleware elimina esos campos de TODAS las respuestas JSON de la API para el resto de los roles,
 // así no dependen de que cada pantalla los oculte.
-export const COST_KEYS = new Set(['cost', 'unit_cost', 'product_cost']);
+export const COST_KEYS = new Set(['cost', 'unit_cost', 'product_cost', 'part_cost', 'shipping_cost', 'labor_pct', 'labor_amount', 'price_calc']);
 export const seesCosts = (u) => can(u, 'finance');
 export function stripKeys(v, keys = COST_KEYS) {
   if (Array.isArray(v)) return v.map((x) => stripKeys(x, keys));
