@@ -23,7 +23,7 @@ products.get('/', perm('stock.view'), h((req) => {
   if (req.query.kind) { where.push('p.kind=?'); p.push(req.query.kind); }
   if (req.query.category) { where.push('p.category=?'); p.push(req.query.category); }
   if (req.query.low) where.push('p.stock<=p.min_stock');
-  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
+  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.code,'') || ' ' || COALESCE(p.barcode,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
   return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY p.name LIMIT 3000`, ...p);
 }));
 products.get('/:id', perm('stock.view'), h((req) => {

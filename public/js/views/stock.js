@@ -1,5 +1,6 @@
 import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, waUrl, customerPicker } from '../lib.js';
 import { productSearch } from './widgets.js';
+import { openCamera, findProduct, camButton, onPageScan } from '../scan.js';
 import { aiOn, openAssistant } from '../ai.js';
 
 const stockBadge = (p) => `<span class="badge ${p.stock <= 0 ? 'danger' : p.stock <= p.min_stock ? 'warn' : 'ok'}">${p.stock}</span>`;
@@ -16,12 +17,12 @@ async function products(el, kind, query) {
   el.innerHTML = pageHead(title, kind === 'repuesto' ? 'Módulos, baterías, pines y todo lo que usás en las reparaciones' : 'Fundas, vidrios templados, cargadores y todo lo que vendés en el mostrador',
     `${aiOn() ? `<button class="btn ai" id="p-ai">${icon('sparkle')} ¿Qué compro?</button>` : ''}${kind === 'accesorio' && can('sales') ? `<a class="btn" href="#/ventas">${icon('cart')} Venta mostrador</a>` : ''}${edit ? `<button class="btn primary" id="np">${icon('plus')} Nuevo ${kind}</button>` : ''}`) + `
   <div class="grid g4 mb" id="kp"></div>
-  <div class="card"><div class="card-h" style="flex-wrap:wrap"><div class="row wrap"><div class="search" style="max-width:320px">${icon('search')}<input id="q" placeholder="Nombre, código, modelo compatible…" value="${esc(query.q || '')}"></div>
+  <div class="card"><div class="card-h" style="flex-wrap:wrap"><div class="row wrap"><div class="search" style="max-width:320px">${icon('search')}<input id="q" placeholder="Nombre, código, modelo compatible… o escaneá" value="${esc(query.q || '')}"></div>${camButton('qcam')}
     <select id="cat" style="width:auto">${opts(cats, '', { empty: 'Todas las categorías' })}</select><label class="check small"><input type="checkbox" id="low" ${query.low ? 'checked' : ''}> Solo stock bajo</label></div></div><div id="tbl">${loading()}</div></div>`;
   const load = async () => {
     const all = await api.get('/products' + qs({ kind }));
     const t = $('#q').value.trim().toLowerCase(); const cat = $('#cat').value; const low = $('#low').checked;
-    const rows = all.filter((p) => (!t || `${p.name} ${p.sku || ''} ${p.compatible || ''} ${p.brand || ''}`.toLowerCase().includes(t)) && (!cat || p.category === cat) && (!low || p.stock <= p.min_stock));
+    const rows = all.filter((p) => (!t || `${p.name} ${p.sku || ''} ${p.code || ''} ${p.barcode || ''} ${p.compatible || ''} ${p.brand || ''}`.toLowerCase().includes(t)) && (!cat || p.category === cat) && (!low || p.stock <= p.min_stock));
     const value = all.reduce((s, p) => s + Math.max(p.stock, 0) * p.cost, 0); const lowN = all.filter((p) => p.stock <= p.min_stock).length;
     $('#kp').innerHTML = `<div class="card stat"><div class="ic">${icon('box')}</div><div><div class="l">Productos</div><div class="v">${all.length}</div></div></div>
       <div class="card stat"><div class="ic">${icon('list')}</div><div><div class="l">Unidades en stock</div><div class="v">${all.reduce((s, p) => s + Math.max(p.stock, 0), 0)}</div></div></div>
@@ -29,7 +30,7 @@ async function products(el, kind, query) {
       <div class="card stat click" id="lowk" style="cursor:pointer"><div class="ic ${lowN ? 'danger' : 'ok'}">${icon('alert')}</div><div><div class="l">Stock bajo / sin stock</div><div class="v">${lowN}</div><div class="s">${lowN ? 'Tocá para ver' : 'Todo en orden'}</div></div></div>`;
     $('#lowk').onclick = () => { $('#low').checked = !$('#low').checked; load(); };
     $('#tbl').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Producto</th><th>Categoría</th><th class="c">Stock</th><th class="c">Mín.</th>${can('finance') || edit ? '<th class="r">Costo</th>' : ''}<th class="r">Precio</th>${edit ? '<th class="r">Margen</th>' : ''}<th>Ubicación</th><th></th></tr></thead><tbody>
-      ${rows.map((p) => `<tr><td><b>${esc(p.name)}</b><div class="small muted">${esc([p.sku, p.compatible && 'Compatible: ' + p.compatible, p.supplier_name].filter(Boolean).join(' · '))}</div></td><td>${esc(p.category || '—')}</td>
+      ${rows.map((p) => `<tr><td><b>${esc(p.name)}</b><div class="small muted">${esc([p.code, p.barcode, p.sku, p.compatible && 'Compatible: ' + p.compatible, p.supplier_name].filter(Boolean).join(' · '))}</div></td><td>${esc(p.category || '—')}</td>
         <td class="c">${stockBadge(p)}</td><td class="c muted">${p.min_stock}</td>${can('finance') || edit ? `<td class="r num">${money(p.cost)}</td>` : ''}<td class="r num bold">${money(p.price)}</td>
         ${edit ? `<td class="r small ${p.price > p.cost ? 'ok-t' : 'danger-t'}">${p.cost ? Math.round(((p.price - p.cost) / p.cost) * 100) + '%' : '—'}</td>` : ''}<td class="muted">${esc(p.location || '')}</td>
         <td class="r" style="white-space:nowrap"><button class="btn sm ghost icon" data-mv="${p.id}" title="Movimientos">${icon('clock', 15)}</button>${edit ? `<button class="btn sm ghost icon" data-adj="${p.id}" title="Ajustar stock">${icon('refresh', 15)}</button><button class="btn sm ghost icon" data-ed="${p.id}" title="Editar">${icon('edit', 15)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
@@ -42,6 +43,7 @@ async function products(el, kind, query) {
     modal({ title: p.id ? 'Editar producto' : `Nuevo ${kind}`, size: 'wide', body: `<form class="fg c3" id="pf">
       <label class="f span2">Nombre<input name="name" value="${esc(p.name || '')}" placeholder="${kind === 'repuesto' ? 'Ej: Módulo Samsung A32 OLED' : 'Ej: Vidrio templado 9D iPhone 13'}"></label>
       <label class="f">Código / SKU<input name="sku" value="${esc(p.sku || '')}"></label>
+      <label class="f">Código de barras de fábrica<div class="row" style="gap:6px"><input name="barcode" data-scan value="${esc(p.barcode || '')}" placeholder="Escaneá o escribí (opcional)" style="flex:1">${camButton('bcam')}</div><small>${p.code ? `Código interno: <b>${esc(p.code)}</b> · <a href="/api/barcode.svg?text=${encodeURIComponent(p.barcode || p.code)}" target="_blank">ver código</a>` : 'El código interno CTP se asigna al guardar'}</small></label>
       <label class="f">Categoría<input name="category" list="dlc" value="${esc(p.category || '')}"><datalist id="dlc">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
       <label class="f">Marca<input name="brand" value="${esc(p.brand || '')}"></label>
       <label class="f">Compatible con<input name="compatible" value="${esc(p.compatible || '')}" placeholder="A32, A325…"></label>
@@ -53,7 +55,7 @@ async function products(el, kind, query) {
       <label class="f">Ubicación<input name="location" value="${esc(p.location || '')}" placeholder="Cajón 3"></label>
       ${suppliers.length ? `<label class="f">Proveedor<select name="supplier_id">${opts(suppliers.map((s) => [s.id, s.name]), p.supplier_id, { empty: '—' })}</select></label>` : ''}
       <input type="hidden" name="kind" value="${esc(p.kind || kind)}"></form>`,
-    onMount: (m) => { $('#mg', m).oninput = () => { const c = num($('[name=cost]', m).value); if (c) $('[name=price]', m).value = Math.round(c * (1 + num($('#mg', m).value) / 100)); }; },
+    onMount: (m) => { $('#bcam', m).onclick = () => openCamera((c) => { $('[name=barcode]', m).value = c; }, { title: 'Escanear código de fábrica' }); $('#mg', m).oninput = () => { const c = num($('[name=cost]', m).value); if (c) $('[name=price]', m).value = Math.round(c * (1 + num($('#mg', m).value) / 100)); }; },
     actions: [...(p.id ? [{ label: icon('trash'), cls: 'ghost danger', onClick: async () => { if (!await confirmBox('¿Dar de baja este producto?', { ok: 'Dar de baja', danger: true })) return false; await api.del(`/products/${p.id}`); load(); } }] : []), { label: 'Cancelar' },
       { label: 'Guardar', cls: 'primary', onClick: async (m) => { const d = formData($('#pf', m)); if (p.id) await api.put(`/products/${p.id}`, d); else await api.post('/products', d); toast('Producto guardado'); load(); } }] });
   };
@@ -66,6 +68,8 @@ async function products(el, kind, query) {
     modal({ title: `Movimientos · ${esc(p.name)}`, size: 'wide', body: p.movements.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Fecha</th><th>Tipo</th><th>Referencia</th><th class="r">Cantidad</th><th>Usuario</th></tr></thead><tbody>${p.movements.map((m) => `<tr><td>${fdatetime(m.created_at)}</td><td>${esc(MOV[m.type] || m.type)}</td><td>${esc([m.ref, m.note].filter(Boolean).join(' · '))}</td><td class="r num bold ${m.qty > 0 ? 'ok-t' : 'danger-t'}">${m.qty > 0 ? '+' : ''}${m.qty}</td><td class="muted">${esc(m.user_name || '')}</td></tr>`).join('')}</tbody></table></div>` : empty('Sin movimientos') });
   };
   $('#q').oninput = debounce(load, 200); $('#cat').onchange = load; $('#low').onchange = load;
+  $('#q').addEventListener('scan', (e) => { $('#q').value = e.detail.code; load(); });
+  $('#qcam').onclick = () => openCamera((c) => { $('#q').value = c; load(); });
   if ($('#np')) $('#np').onclick = () => form();
   if ($('#p-ai')) $('#p-ai').onclick = () => openAssistant({ prompt: kind === 'repuesto' ? '¿Qué repuestos tengo que comprar? Agrupalo por proveedor, con cantidades y costo estimado.' : '¿Qué accesorios tengo que reponer? Agrupalo por proveedor, con cantidades y costo estimado.' });
   await load();
@@ -76,7 +80,7 @@ export async function sales(el) {
   let all = []; let kind = 'accesorio'; let cat = ''; const cart = []; let customer = null;
   el.innerHTML = pageHead('Venta mostrador', 'Vendé accesorios y repuestos sueltos. Se descuenta el stock y entra en la caja.') + `
   <div class="pos"><div class="card"><div class="card-h" style="flex-wrap:wrap"><div class="row wrap"><div class="seg" id="kd"><button data-k="accesorio" class="on">Accesorios</button><button data-k="repuesto">Repuestos</button></div>
-    <div class="search" style="max-width:280px">${icon('search')}<input id="q" placeholder="Buscar producto…"></div></div></div><div class="card-b"><div class="row wrap mb" id="cats"></div><div class="prod-grid" id="pg">${loading()}</div></div></div>
+    <div class="search" style="max-width:280px">${icon('search')}<input id="q" data-scan placeholder="Buscar o escanear producto…"></div>${camButton('qcam')}</div></div><div class="card-b"><div class="row wrap mb" id="cats"></div><div class="prod-grid" id="pg">${loading()}</div></div></div>
   <div class="stack" style="position:sticky;top:80px"><div class="card"><div class="card-h"><h3>${icon('cart')} Venta</h3><button class="btn sm ghost" id="free">${icon('plus', 14)} Ítem libre</button></div><div id="ct"></div>
     <div class="card-b fg" style="border-top:1px solid var(--border)">
       <div id="cus"></div>
@@ -88,7 +92,7 @@ export async function sales(el) {
   const loadProducts = async () => { all = await api.get('/products' + qs({ kind })); const cs = [...new Set(all.map((p) => p.category).filter(Boolean))]; $('#cats').innerHTML = ['', ...cs].map((c) => `<button class="chip ${c === cat ? 'on' : ''}" data-c="${esc(c)}">${esc(c || 'Todo')}</button>`).join(''); $$('[data-c]').forEach((b) => b.onclick = () => { cat = b.dataset.c; $$('[data-c]').forEach((x) => x.classList.toggle('on', x === b)); drawGrid(); }); drawGrid(); };
   const drawGrid = () => {
     const t = $('#q').value.trim().toLowerCase();
-    const rows = all.filter((p) => (!cat || p.category === cat) && (!t || `${p.name} ${p.sku || ''} ${p.compatible || ''}`.toLowerCase().includes(t)));
+    const rows = all.filter((p) => (!cat || p.category === cat) && (!t || `${p.name} ${p.sku || ''} ${p.code || ''} ${p.barcode || ''} ${p.compatible || ''}`.toLowerCase().includes(t)));
     $('#pg').innerHTML = rows.map((p) => `<div class="prod ${p.stock <= 0 ? 'out' : ''}" data-id="${p.id}"><div class="n">${esc(p.name)}</div><div class="s">${esc(p.compatible || p.category || '')}</div><div class="row between"><div class="p">${money(p.price)}</div><span class="s">Stock ${p.stock}</span></div></div>`).join('') || empty('Sin productos', 'box');
     $$('.prod').forEach((d) => d.onclick = () => { const p = all.find((x) => String(x.id) === d.dataset.id); const ex = cart.find((i) => i.product_id === p.id); if (ex) ex.qty++; else cart.push({ product_id: p.id, description: p.name, qty: 1, unit_price: p.price, stock: p.stock }); drawCart(); });
   };
@@ -115,7 +119,19 @@ export async function sales(el) {
     $$('[data-an]').forEach((b) => b.onclick = async () => { if (await confirmBox('¿Anular la venta? Se devuelve el stock y se quita de la caja.', { ok: 'Anular', danger: true })) { await api.del(`/sales/${b.dataset.an}`).catch(fail); loadToday(); loadProducts(); } });
   };
   $$('#kd button').forEach((b) => b.onclick = () => { kind = b.dataset.k; cat = ''; $$('#kd button').forEach((x) => x.classList.toggle('on', x === b)); loadProducts(); });
-  $('#q').oninput = drawGrid; $('#disc').oninput = () => { $('#tot').textContent = money(total()); };
+  $('#q').oninput = drawGrid;
+  // Escaneo (lector USB o cámara): agrega el producto al carrito, sea accesorio o repuesto
+  const addScanned = async (code) => {
+    const f = await findProduct(code); $('#q').value = ''; drawGrid();
+    if (!f) return;
+    const ex = cart.find((i) => i.product_id === f.id);
+    if (ex) ex.qty++; else cart.push({ product_id: f.id, description: f.title, qty: 1, unit_price: f.price, stock: f.stock });
+    drawCart(); toast(`${f.title} agregado`); try { navigator.vibrate?.(40); } catch {}
+  };
+  $('#q').addEventListener('scan', (e) => addScanned(e.detail.code));
+  onPageScan(addScanned); // lector USB aunque el cursor no esté en el buscador
+  $('#qcam').onclick = () => openCamera(addScanned, { title: 'Escanear producto' });
+  $('#disc').oninput = () => { $('#tot').textContent = money(total()); };
   $('#free').onclick = () => modal({ title: 'Ítem libre', body: '<form class="fg c2" id="fi"><label class="f spanall">Descripción<input name="description"></label><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio<input name="unit_price" data-num></label></form>',
     actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: (m) => { const d = formData($('#fi', m)); if (!d.description) { toast('Falta la descripción', 'err'); return false; } cart.push({ ...d, qty: d.qty || 1 }); drawCart(); } }] });
   $('#go').onclick = async () => {

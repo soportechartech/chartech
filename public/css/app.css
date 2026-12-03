@@ -370,3 +370,16 @@ code{background:var(--surface-2);padding:1px 5px;border-radius:5px;font-size:12p
 .ai-box.pad p{margin:6px 0 10px;line-height:1.5}
 @media (max-width:900px){.ai-panel{width:100vw}.ai-input textarea{font-size:16px}}
 @media print{.ai-panel,.ai-btn{display:none!important}}
+
+/* ---------- Equipos en venta ---------- */
+.dev-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.dev-card{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:14px;overflow:hidden;color:inherit;text-decoration:none;background:var(--surface)}
+.dev-card:hover{border-color:var(--primary)}
+.dev-ph{aspect-ratio:4/3;background:var(--surface-2);display:flex;align-items:center;justify-content:center;color:var(--faint)}
+.dev-ph img{width:100%;height:100%;object-fit:cover}
+.dev-in{padding:10px 12px;display:flex;flex-direction:column;gap:3px}
+.dev-photos{display:flex;flex-wrap:wrap;gap:8px}
+.dev-thumb{width:96px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.dev-thumb img{width:96px;height:96px;object-fit:cover;border-radius:10px;cursor:zoom-in;border:1px solid var(--border)}
+table.kv{width:100%;border-collapse:collapse}table.kv td{padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;vertical-align:top}table.kv td:first-child{width:40%}
+.ok-t{color:#16A34A}

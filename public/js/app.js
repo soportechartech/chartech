@@ -1,4 +1,5 @@
 import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
+import { openCamera, openCode } from './scan.js';
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading } from './lib.js';
 
 const ROUTES = [
@@ -18,6 +19,8 @@ const ROUTES = [
   [/^\/ventas$/, 'stock', 'sales', 'sales'],
   [/^\/compras$/, 'stock', 'purchases', 'purchases'],
   [/^\/compras\/(\d+|nueva)$/, 'stock', 'purchase', 'purchases'],
+  [/^\/equipos$/, 'devices', 'list', 'devices.view'],
+  [/^\/equipos\/(\d+)$/, 'devices', 'detail', 'devices.view'],
   [/^\/caja$/, 'finance', 'cash', 'cash'],
   [/^\/garantias$/, 'finance', 'warranties', 'warranties'],
   [/^\/reportes$/, 'finance', 'reports', 'finance'],
@@ -25,7 +28,7 @@ const ROUTES = [
 ];
 const NAV = [
   ['Principal', [['#/', 'home', 'Inicio'], ['#/ordenes', 'wrench', 'Órdenes', 'orders'], ['#/tablero', 'board', 'Tablero', 'orders'], ['#/agenda', 'calendar', 'Agenda de turnos', 'agenda'], ['#/clientes', 'users', 'Clientes', 'customers']]],
-  ['Precios y ventas', [['#/cotizador', 'calc', 'Cotizador rápido', 'prices.view'], ['#/precios', 'tag', 'Lista de precios', 'prices.view'], ['#/ventas', 'cart', 'Venta mostrador', 'sales']]],
+  ['Precios y ventas', [['#/cotizador', 'calc', 'Cotizador rápido', 'prices.view'], ['#/precios', 'tag', 'Lista de precios', 'prices.view'], ['#/ventas', 'cart', 'Venta mostrador', 'sales'], ['#/equipos', 'phone2', 'Equipos en venta', 'devices.view']]],
   ['Stock', [['#/repuestos', 'box', 'Repuestos', 'stock.view'], ['#/accesorios', 'phone', 'Accesorios', 'stock.view'], ['#/compras', 'truck', 'Proveedores y compras', 'purchases']]],
   ['Finanzas', [['#/caja', 'wallet', 'Caja', 'cash'], ['#/cuentas', 'book', 'Cuentas corrientes', 'accounts'], ['#/garantias', 'shield', 'Garantías', 'warranties'], ['#/reportes', 'chart', 'Reportes', 'finance']]],
   ['Sistema', [['#/config', 'settings', 'Configuración', 'settings']]],
@@ -85,6 +88,7 @@ function renderShell() {
       <div class="search rel" id="gsearch">${icon('search')}<input placeholder="Buscar orden, cliente, IMEI, repuesto…" autocomplete="off"><span class="kbd">Ctrl K</span><div class="dropdown" hidden></div></div>
       <div class="top-actions">
         ${can('orders') ? `<a class="btn primary" href="#/ordenes/nueva">${icon('plus')}<span class="hide-m">Nueva orden</span></a>` : ''}
+        <button class="btn ghost icon" id="scanb" title="Escanear código de barras (también podés usar el lector USB en cualquier pantalla)">${icon('barcode')}</button>
         ${aiTopButton()}
         <button class="btn ghost icon" data-theme-ic title="Modo claro / oscuro"></button>
         <div class="rel"><button class="btn ghost icon bell" id="bell" title="Notificaciones">${icon('bell')}</button></div>
@@ -120,6 +124,7 @@ function setupSearch() {
     const sec = [];
     if (r.orders.length) sec.push(`<div class="sec">Órdenes</div>${r.orders.map((o) => `<a href="#/ordenes/${o.id}">${icon('wrench')}<div style="flex:1;min-width:0"><b>${esc(o.code)}</b> · ${esc(device(o))}<div class="small muted">${esc(o.customer_name)} · ${esc(o.imei || '')}</div></div>${statusBadge(o)}</a>`).join('')}`);
     if (r.customers.length) sec.push(`<div class="sec">Clientes</div>${r.customers.map((c) => `<a href="#/clientes/${c.id}">${icon('user')}<div><b>${esc(c.name)}</b><div class="small muted">${esc(c.phone || '')}</div></div></a>`).join('')}`);
+    if (r.devices?.length) sec.push(`<div class="sec">Equipos en venta</div>${r.devices.map((d) => `<a href="#/equipos/${d.id}">${icon('phone2')}<div style="flex:1"><b>${esc(d.brand)} ${esc(d.model)}</b> ${esc(d.storage || '')}<div class="small muted">${esc(d.code)} · ${esc(d.status)}</div></div></a>`).join('')}`);
     if (r.products.length) sec.push(`<div class="sec">Stock</div>${r.products.map((p) => `<a href="#/${p.kind === 'accesorio' ? 'accesorios' : 'repuestos'}?q=${encodeURIComponent(p.name)}">${icon('box')}<div style="flex:1"><b>${esc(p.name)}</b><div class="small muted">Stock: ${p.stock}</div></div></a>`).join('')}`);
     dd.innerHTML = sec.join('') || '<div class="empty">Sin resultados</div>';
     dd.hidden = false; sel = -1;
@@ -133,6 +138,9 @@ function setupSearch() {
     if (e.key === 'Enter' && links.length) { (links[sel] || links[0]).click(); dd.hidden = true; input.blur(); }
   });
   dd.addEventListener('click', () => { dd.hidden = true; input.value = ''; });
+  // Lector USB en el buscador: abre directamente lo escaneado
+  input.addEventListener('scan', (e) => { dd.hidden = true; input.value = ''; input.blur(); openCode(e.detail.code); });
+  $('#scanb').onclick = () => openCamera((code) => openCode(code));
   document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } });
 }
 

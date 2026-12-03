@@ -77,6 +77,10 @@ export const DEFAULT_SETTINGS = {
   wa_country: '549',
   default_warranty_days: 30,
   labor_pct: 100, shipping_cost: 0, price_round_step: 5000, // cálculo de precios de reparaciones
+  // Equipos en venta
+  device_warranty_new: 180, device_warranty_used: 90, device_stale_days: 60, reservation_days: 7,
+  payment_fees: {}, // { 'Tarjeta de crédito': 10 } → % de comisión por medio de pago (lo paga el cliente como recargo, salvo promo)
+  device_terms: 'La garantía cubre fallas de funcionamiento no provocadas por el uso. No cubre golpes, humedad, pantallas rotas ni intervenciones de terceros. Presentar este comprobante.',
   budget_validity_days: 7,
   order_terms: [
     'El presupuesto tiene una validez de {validez} días.',
@@ -87,8 +91,8 @@ export const DEFAULT_SETTINGS = {
   ].join('\n'),
   checklist_items: ['Enciende', 'Pantalla / táctil', 'Cámara trasera', 'Cámara frontal', 'Face ID / Huella', 'Carga', 'Parlante / audio', 'Micrófono', 'Señal / SIM', 'WiFi / Bluetooth', 'Botones', 'Vibración'],
   payment_methods: ['Efectivo', 'Transferencia', 'Mercado Pago', 'Tarjeta de débito', 'Tarjeta de crédito'],
-  income_categories: ['Reparaciones', 'Venta de accesorios', 'Cobro cuenta corriente', 'Otros ingresos'],
-  expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Otros gastos'],
+  income_categories: ['Reparaciones', 'Venta de accesorios', 'Cobro cuenta corriente', 'Venta de equipos', 'Señas de equipos', 'Otros ingresos'],
+  expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Compra de equipos', 'Comisiones de medios de pago', 'Devolución de señas', 'Otros gastos'],
   part_categories: ['Módulos / Pantallas', 'Baterías', 'Pines de carga', 'Cámaras', 'Tapas', 'Flex', 'Otros'],
   accessory_categories: ['Fundas', 'Vidrios templados', 'Cargadores', 'Cables', 'Auriculares', 'Soportes', 'Otros'],
   variants: ['Original', 'OLED', 'Incell', 'Genérico'],

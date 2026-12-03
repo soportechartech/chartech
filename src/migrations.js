@@ -37,6 +37,51 @@ export const MIGRATIONS = [
       h.addColumn('prices', 'labor_pct', 'REAL'); // NULL = usa el porcentaje general de Configuración
     },
   },
+  {
+    version: 3,
+    name: 'Equipos en venta (celulares, notebooks y PC): fichas, libro de costos, fotos, reservas y ventas',
+    up(db, h) {
+      db.exec(`
+CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY, code TEXT UNIQUE, type TEXT NOT NULL DEFAULT 'celular', condition TEXT NOT NULL DEFAULT 'usado',
+  brand TEXT NOT NULL, model TEXT NOT NULL, color TEXT, storage TEXT, ram TEXT, battery_health INTEGER, imei TEXT, imei2 TEXT, serial TEXT, barcode TEXT,
+  specs TEXT, includes TEXT, cosmetic TEXT, notes TEXT, public_description TEXT,
+  origin TEXT NOT NULL DEFAULT 'proveedor', supplier_id INTEGER REFERENCES suppliers(id) ON DELETE SET NULL, seller_customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+  order_id INTEGER REFERENCES orders(id) ON DELETE SET NULL, price REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'preparacion', warranty_days INTEGER,
+  public_token TEXT UNIQUE, published INTEGER NOT NULL DEFAULT 1, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, sale_id INTEGER REFERENCES sales(id) ON DELETE SET NULL,
+  sold_price REAL, sold_at TEXT, warranty_until TEXT, fee_absorbed REAL NOT NULL DEFAULT 0, created_by INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')),
+  updated_at TEXT DEFAULT (datetime('now','localtime')), deleted_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_devices_status ON devices(status);
+CREATE INDEX IF NOT EXISTS ix_devices_imei ON devices(imei);
+CREATE INDEX IF NOT EXISTS ix_devices_serial ON devices(serial);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_barcode ON devices(barcode) WHERE barcode IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_order ON devices(order_id) WHERE order_id IS NOT NULL AND deleted_at IS NULL;
+CREATE TABLE IF NOT EXISTS device_costs(id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id), kind TEXT NOT NULL, description TEXT, amount REAL,
+  product_id INTEGER REFERENCES products(id), qty REAL, cash_movement_id INTEGER, created_by INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')),
+  voided_at TEXT, voided_by INTEGER, void_reason TEXT);
+CREATE INDEX IF NOT EXISTS ix_device_costs_device ON device_costs(device_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_device_costs_purchase ON device_costs(device_id) WHERE kind='compra' AND voided_at IS NULL;
+CREATE TABLE IF NOT EXISTS device_photos(id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id), filename TEXT NOT NULL, sort INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS device_reservations(id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES devices(id), customer_id INTEGER NOT NULL REFERENCES customers(id),
+  deposit REAL NOT NULL DEFAULT 0, method TEXT, status TEXT NOT NULL DEFAULT 'activa', expires_at TEXT, note TEXT, user_id INTEGER,
+  created_at TEXT DEFAULT (datetime('now','localtime')), closed_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_device_res_active ON device_reservations(device_id) WHERE status='activa';`);
+      h.addColumn('sales', 'idem_key', 'TEXT');
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ux_sales_idem ON sales(idem_key) WHERE idem_key IS NOT NULL');
+      h.addColumn('sale_items', 'device_id', 'INTEGER');
+      h.addColumn('cash_movements', 'device_id', 'INTEGER');
+      // Categorías nuevas: se AGREGAN a las del usuario, nunca se reemplazan
+      const add = (key, items) => {
+        const row = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
+        if (!row) return;
+        let list; try { list = JSON.parse(row.value); } catch { return; }
+        if (!Array.isArray(list)) return;
+        for (const it of items) if (!list.includes(it)) list.push(it);
+        db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify(list), key);
+      };
+      add('income_categories', ['Venta de equipos', 'Señas de equipos']);
+      add('expense_categories', ['Compra de equipos', 'Comisiones de medios de pago', 'Devolución de señas']);
+    },
+  },
 ];
 
 const pad = (n) => String(n).padStart(2, '0');

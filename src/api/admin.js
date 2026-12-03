@@ -144,11 +144,12 @@ r.get('/notifications', h(() => ({ unread: q.get('SELECT COUNT(*) n FROM notific
 r.post('/notifications/read', h(() => { q.run('UPDATE notifications SET read=1 WHERE read=0'); return { ok: true }; }));
 r.get('/search', h((req) => {
   const s = `%${req.query.q || ''}%`;
-  if (!req.query.q || String(req.query.q).length < 2) return { orders: [], customers: [], products: [] };
+  if (!req.query.q || String(req.query.q).length < 2) return { orders: [], customers: [], products: [], devices: [] };
   return {
     orders: can(req.user, 'orders') ? q.all(`${ORDER_SELECT} WHERE o.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR o.imei LIKE ? OR o.model LIKE ? ORDER BY o.id DESC LIMIT 8`, s, s, s, s, s).map(withBalance) : [],
     customers: can(req.user, 'customers') ? q.all('SELECT id,name,phone FROM customers WHERE name LIKE ? OR phone LIKE ? OR dni LIKE ? ORDER BY id DESC LIMIT 6', s, s, s) : [],
-    products: can(req.user, 'stock.view') ? q.all('SELECT id,name,kind,stock,price FROM products WHERE active=1 AND (name LIKE ? OR sku LIKE ? OR compatible LIKE ?) LIMIT 6', s, s, s) : [],
+    products: can(req.user, 'stock.view') ? q.all('SELECT id,name,kind,stock,price,code FROM products WHERE active=1 AND (name LIKE ? OR sku LIKE ? OR compatible LIKE ? OR code LIKE ? OR barcode LIKE ?) LIMIT 6', s, s, s, s, s) : [],
+    devices: can(req.user, 'devices.view') ? q.all("SELECT id,code,brand,model,storage,status,price FROM devices WHERE deleted_at IS NULL AND (code LIKE ? OR brand || ' ' || model LIKE ? OR imei LIKE ? OR serial LIKE ?) ORDER BY (status='vendido'), id DESC LIMIT 6", s, s, s, s) : [],
   };
 }));
 

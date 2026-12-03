@@ -5,8 +5,8 @@ import { HttpError } from './util.js';
 
 // Permisos por rol. El admin puede todo.
 export const ROLE_PERMS = {
-  tecnico: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties'],
-  mostrador: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'sales', 'cash', 'accounts', 'suppliers.view'],
+  tecnico: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'devices.view', 'devices.prep'],
+  mostrador: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'sales', 'cash', 'accounts', 'suppliers.view', 'devices.view', 'devices.sell'],
 };
 export const ROLES = { admin: 'Administrador', tecnico: 'Técnico', mostrador: 'Mostrador' };
 export const can = (u, p) => !!u && (u.role === 'admin' || (ROLE_PERMS[u.role] || []).includes(p));
@@ -60,7 +60,7 @@ export const loginOk = (key) => attempts.delete(key);
 // Solo quien tiene el permiso "finance" (administrador) ve costos, ganancias y rentabilidad.
 // Este middleware elimina esos campos de TODAS las respuestas JSON de la API para el resto de los roles,
 // así no dependen de que cada pantalla los oculte.
-export const COST_KEYS = new Set(['cost', 'unit_cost', 'product_cost', 'part_cost', 'shipping_cost', 'labor_pct', 'labor_amount', 'price_calc']);
+export const COST_KEYS = new Set(['cost', 'unit_cost', 'product_cost', 'part_cost', 'shipping_cost', 'labor_pct', 'labor_amount', 'price_calc', 'purchase_cost', 'total_cost', 'profit', 'margin', 'fee_absorbed', 'pending_costs']);
 export const seesCosts = (u) => can(u, 'finance');
 export function stripKeys(v, keys = COST_KEYS) {
   if (Array.isArray(v)) return v.map((x) => stripKeys(x, keys));

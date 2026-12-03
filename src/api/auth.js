@@ -7,7 +7,8 @@ import { createSession, destroySession, hashPw, checkPw, permsOf, requireAuth, l
 const r = Router();
 const PUBLIC_SETTINGS = ['business_name', 'business_tagline', 'phone', 'whatsapp', 'email', 'address', 'instagram', 'hours', 'public_url', 'wa_country',
   'default_warranty_days', 'budget_validity_days', 'checklist_items', 'payment_methods', 'income_categories', 'expense_categories',
-  'part_categories', 'accessory_categories', 'variants', 'tpl_quote', 'tpl_appointment', 'tpl_budget'];
+  'part_categories', 'accessory_categories', 'variants', 'tpl_quote', 'tpl_appointment', 'tpl_budget',
+  'payment_fees', 'device_warranty_new', 'device_warranty_used', 'device_stale_days', 'reservation_days'];
 
 r.get('/status', h(() => ({ setup: !q.get('SELECT COUNT(*) n FROM users').n, business_name: getSettings().business_name })));
 
