@@ -11,7 +11,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const MIGRATIONS = [
-  // { version: 1, name: '...', up(db, h) { ... } }
+  {
+    version: 1,
+    name: 'Códigos de barras en productos (código interno permanente + código de fábrica)',
+    up(db, h) {
+      // code: código interno CTP000123, permanente (los productos no se borran, se desactivan)
+      // barcode: código de fábrica (EAN/UPC/otro) cuando el producto lo trae
+      h.addColumn('products', 'code', 'TEXT');
+      h.addColumn('products', 'barcode', 'TEXT');
+      db.exec("UPDATE products SET code = 'CTP' || substr('000000' || id, -6, 6) WHERE code IS NULL AND id < 1000000");
+      db.exec("UPDATE products SET code = 'CTP' || id WHERE code IS NULL");
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ux_products_code ON products(code) WHERE code IS NOT NULL');
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ux_products_barcode ON products(barcode) WHERE barcode IS NOT NULL');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku)');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_orders_imei ON orders(imei)');
+    },
+  },
 ];
 
 const pad = (n) => String(n).padStart(2, '0');

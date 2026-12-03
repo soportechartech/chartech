@@ -3,6 +3,18 @@ import { Router } from 'express';
 import { q, tx } from '../db.js';
 import { h, bad, num, str, money } from '../util.js';
 import { perm, can } from '../auth.js';
+import { cleanBarcode, internalCode } from '../barcode.js';
+
+// Código de fábrica: único en todo el sistema (productos y equipos)
+function checkBarcode(code, productId = null) {
+  if (!code) return null;
+  const p = q.get('SELECT id,name FROM products WHERE (barcode=? OR code=?) AND id IS NOT ?', code, code, productId);
+  if (p) throw Object.assign(new Error(`Ese código ya está asignado al producto "${p.name}"`), { status: 409, expose: true });
+  const hasDevices = q.get("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='devices'");
+  const d = hasDevices && q.get('SELECT id,brand,model FROM devices WHERE barcode=? OR code=?', code, code);
+  if (d) throw Object.assign(new Error(`Ese código ya está asignado al equipo ${d.brand} ${d.model}`), { status: 409, expose: true });
+  return code;
+}
 
 export const products = Router();
 const P_FIELDS = ['kind', 'name', 'sku', 'category', 'brand', 'compatible', 'cost', 'price', 'min_stock', 'location', 'supplier_id'];
@@ -24,8 +36,10 @@ products.post('/', perm('stock.edit'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
   const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
+  const barcode = checkBarcode(cleanBarcode(b.barcode));
   const id = tx(() => {
-    const id = q.run(`INSERT INTO products(${P_FIELDS.join(',')},stock) VALUES(${P_FIELDS.map(() => '?').join(',')},?)`, ...vals, num(b.stock)).lastInsertRowid;
+    const id = q.run(`INSERT INTO products(${P_FIELDS.join(',')},stock,barcode) VALUES(${P_FIELDS.map(() => '?').join(',')},?,?)`, ...vals, num(b.stock), barcode).lastInsertRowid;
+    q.run('UPDATE products SET code=? WHERE id=?', internalCode('product', id), id); // código interno permanente
     if (num(b.stock)) q.run("INSERT INTO stock_movements(product_id,qty,type,note,user_id) VALUES(?,?,'inicial','Stock inicial',?)", id, num(b.stock), req.user.id);
     return id;
   });
@@ -35,6 +49,8 @@ products.put('/:id', perm('stock.edit'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
   const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
+  // barcode solo se modifica si viene en el pedido (así las pantallas viejas no lo borran)
+  if ('barcode' in b) q.run('UPDATE products SET barcode=? WHERE id=?', checkBarcode(cleanBarcode(b.barcode), Number(req.params.id)), req.params.id);
   q.run(`UPDATE products SET ${P_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...vals, req.params.id);
   return q.get('SELECT * FROM products WHERE id=?', req.params.id);
 }));

@@ -6,6 +6,7 @@ import { customers, catalog } from './catalog.js';
 import { products, sales, suppliers, purchases } from './stock.js';
 import { r as admin } from './admin.js';
 import ai from './ai.js';
+import scan from './scan.js';
 
 const api = Router();
 api.use('/auth', auth);
@@ -19,6 +20,7 @@ api.use('/sales', sales);
 api.use('/suppliers', suppliers);
 api.use('/purchases', purchases);
 api.use('/ai', ai);
+api.use('/', scan);
 api.use('/', admin);
 api.use((req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
 export default api;
