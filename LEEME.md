@@ -99,17 +99,51 @@ Los botones **Imprimir** abren la hoja A4 en una pestaña nueva. Ahí podés **i
 
 ## 8. Que el cliente vea el seguimiento desde su casa (link y QR)
 
-Mientras CharTech está solo en la PC del local, el link de seguimiento funciona **dentro del WiFi del local**. Para que funcione desde cualquier lugar hay que publicarlo en internet de forma segura. La forma recomendada y **gratuita** es **Cloudflare Tunnel** (no hace falta abrir puertos del router ni tener IP fija).
+Mientras CharTech está solo en el equipo del local, el link de seguimiento funciona **dentro del WiFi del local**. Para que funcione desde cualquier lugar (y para que vos entres desde afuera) hay que publicarlo en internet. Hay dos caminos, sin abrir puertos del router ni tener IP fija:
 
-### Opción A – Prueba rápida (gratis, sin cuenta)
+| | Tailscale Funnel | Cloudflare Tunnel |
+|---|---|---|
+| Costo | **Gratis** | Gratis + dominio propio (`.com.ar` en NIC Argentina, pago anual) |
+| Dirección | `https://chartech.tailXXXX.ts.net` (fija) | `https://app.tudominio.com.ar` |
+| HTTPS | Automático | Automático |
+
+### Opción recomendada – Tailscale Funnel (gratis, dirección fija)
+
+**1) Crear la cuenta:** entrá a <https://login.tailscale.com/start>, registrate (por ejemplo con el Google del local) y elegí el plan gratis **Personal**.
+
+**2) Instalar Tailscale en la netbook** (Debian; en la consola o por SSH):
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+```
+`tailscale up` muestra un link `https://login.tailscale.com/a/...`: abrilo en la PC o el celular, iniciá sesión con la misma cuenta y aprobá el equipo.
+
+**3) Elegir el nombre (antes de publicar):** en <https://login.tailscale.com/admin/dns> → *Tailnet name* podés cambiar el nombre al azar (`tailXXXX`) por otro más fácil. Hacelo **ahora**: si lo cambiás después, los links ya enviados dejan de funcionar.
+
+**4) Publicar CharTech:**
+```bash
+sudo tailscale funnel --bg 3000
+```
+La primera vez muestra otro link para **habilitar Funnel**: abrilo, aprobá y volvé a ejecutar el mismo comando. Al final aparece la dirección: `Available on the internet: https://chartech.tailXXXX.ts.net`. Con `--bg` queda activo para siempre, también después de reiniciar. Para revisarlo: `tailscale funnel status`.
+
+**5) Cargarla en CharTech:** *Configuración → Negocio → Dirección pública* → `https://chartech.tailXXXX.ts.net` (sin barra al final) → Guardar. Desde ahí los links de WhatsApp, los QR impresos y los emails usan esa dirección.
+
+**6) Probar:** con el celular **sin WiFi** (datos móviles) abrí la dirección: tiene que aparecer el login de CharTech (la primera vez puede tardar hasta 10 minutos). Mandate un *Avisar estado* por WhatsApp y abrí el link de seguimiento.
+
+> - El tráfico por Funnel tiene un límite de velocidad: alcanza de sobra para el seguimiento y el uso diario; subir muchas fotos desde afuera puede ir más lento.
+> - Bonus: instalando la app **Tailscale** en tu celular con la misma cuenta podés entrar por SSH a la netbook desde cualquier lugar.
+> - Para dejar de publicar: `sudo tailscale funnel reset`.
+> - En Windows también funciona: instalá Tailscale desde <https://tailscale.com/download/windows> y ejecutá `tailscale funnel --bg 3000` en una consola **como administrador**.
+
+### Alternativa – Prueba rápida con Cloudflare (gratis, sin cuenta; la dirección cambia en cada reinicio)
 1. Abrí *PowerShell* y ejecutá: `winget install --id Cloudflare.cloudflared`
 2. Ejecutá: `cloudflared tunnel --url http://localhost:3000`
 3. Te muestra una dirección tipo `https://algo-al-azar.trycloudflare.com`. Sirve para probar, pero **cambia cada vez** que lo reiniciás.
 
-### Opción B – Permanente con dominio propio (recomendada)
+### Alternativa – Cloudflare Tunnel con dominio propio
 Necesitás un dominio (por ejemplo `chartech.com.ar` en NIC Argentina o cualquier `.com`) agregado a una cuenta gratuita de Cloudflare.
 1. En <https://one.dash.cloudflare.com> → *Networks* → *Tunnels* → **Create a tunnel** → *Cloudflared* → nombre `chartech`.
-2. Elegí **Windows** y copiá el comando que muestra (`cloudflared.exe service install …`). Ejecutalo en PowerShell **como administrador**: queda instalado como servicio y arranca solo con la PC.
+2. Elegí tu sistema (**Debian 64-bit** en la netbook, o **Windows**) y copiá el comando que muestra (termina en `service install …`). Ejecutalo (en Windows, en PowerShell **como administrador**): queda instalado como servicio y arranca solo.
 3. En *Public Hostname*: subdominio `seguimiento` (o el que quieras), tu dominio, tipo **HTTP**, URL `localhost:3000`.
 4. En CharTech → *Configuración → Negocio* → **Dirección pública**: `https://seguimiento.tudominio.com.ar`. Desde ese momento los links y QR usan esa dirección.
 
