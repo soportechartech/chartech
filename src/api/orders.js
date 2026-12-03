@@ -2,7 +2,7 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { q, tx, UPLOADS_DIR } from '../db.js';
-import { h, bad, num, str, randToken, waLink, getSettings, money, notify, publicUrl } from '../util.js';
+import { h, bad, num, str, randToken, waLink, getSettings, money, notify, publicUrl, cleanEmail } from '../util.js';
 import { perm, can } from '../auth.js';
 import { ORDER_SELECT, withBalance, getOrder, orderItems, addEvent, setStatus, statusByKind, messageFor, orderVars, warrantyDays } from '../orders-core.js';
 import { sendMail } from '../mailer.js';
@@ -14,7 +14,7 @@ export function ensureCustomer(body, userId) {
   if (body.customer_id) return Number(body.customer_id);
   const c = body.customer || {};
   if (!str(c.name)) throw bad('Falta el nombre del cliente');
-  return q.run('INSERT INTO customers(name,phone,email,dni,address) VALUES(?,?,?,?,?)', str(c.name), str(c.phone), str(c.email), str(c.dni), str(c.address)).lastInsertRowid;
+  return q.run('INSERT INTO customers(name,phone,email,dni,address) VALUES(?,?,?,?,?)', str(c.name), str(c.phone), cleanEmail(c.email, 'El email del cliente'), str(c.dni), str(c.address)).lastInsertRowid;
 }
 function ensureModel(brand, model) {
   brand = str(brand); model = str(model);
@@ -239,19 +239,23 @@ r.post('/:id/notify', h(async (req) => {
   const type = b.type === 'budget' ? 'budget' : 'status';
   const text = str(b.text) || messageFor(o, type, req);
   const vars = orderVars(o, req);
-  if (type === 'budget') {
+  const markBudget = () => {
+    if (type !== 'budget') return;
     q.run("UPDATE orders SET budget_status='enviado', budget_sent_at=datetime('now','localtime') WHERE id=?", o.id);
     const bs = statusByKind('budget');
     if (bs && ['open'].includes(o.status_kind)) setStatus(o, bs.id, req.user, '', true);
-  }
+  };
   const what = type === 'budget' ? 'Presupuesto enviado' : `Aviso de estado "${o.status_name}" enviado`;
   if (b.channel === 'email') {
     const s = getSettings();
-    await sendMail({ to: o.customer_email, subject: `${s.business_name} · ${type === 'budget' ? 'Presupuesto' : o.status_name} · Orden ${o.code}`, text, buttonLabel: type === 'budget' ? 'Ver y aprobar presupuesto' : 'Ver estado de mi orden', buttonUrl: vars.link });
+    // Primero se envía; el presupuesto se marca como enviado solo si el email salió bien
+    await sendMail({ to: o.customer_email, subject: `${s.business_name} · ${type === 'budget' ? 'Presupuesto' : o.status_name} · Orden ${o.code}`, text, buttonLabel: type === 'budget' ? 'Ver y aprobar presupuesto' : 'Ver estado de mi orden', buttonUrl: vars.link, by: req.user.id });
+    markBudget();
     addEvent(o.id, 'notify', `${what} por email`, type === 'budget', req.user.id);
     return { ok: true };
   }
   if (!o.customer_phone) throw bad('El cliente no tiene teléfono cargado');
+  markBudget();
   addEvent(o.id, 'notify', `${what} por WhatsApp`, type === 'budget', req.user.id);
   return { ok: true, wa_url: waLink(o.customer_phone, text, getSettings().wa_country) };
 }));

@@ -10,7 +10,10 @@ import { scheduleBackups } from './src/backup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.set('trust proxy', true);
+// Solo se confía en X-Forwarded-For/Proto cuando la conexión viene de esta misma máquina
+// (Tailscale Serve/Funnel, Caddy o cloudflared). Antes se confiaba en cualquiera y desde la LAN se podía
+// falsear la IP para evitar el bloqueo de intentos de inicio de sesión.
+app.set('trust proxy', 'loopback');
 app.disable('x-powered-by');
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false }));
@@ -28,8 +31,14 @@ app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }))
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use((err, req, res, next) => {
   const status = err.status || (err.type === 'entity.too.large' ? 413 : 500);
-  if (status >= 500) console.error(err);
-  res.status(status).json({ error: status >= 500 ? `Error interno: ${err.message}` : err.message });
+  // Los mensajes de errores inesperados (base de datos, librerías) no se muestran al navegador:
+  // se registran en el journal con un número de referencia para poder buscarlos.
+  if (status >= 500 && !err.expose) {
+    const ref = Math.random().toString(36).slice(2, 8).toUpperCase();
+    console.error(`[error ${ref}] ${req.method} ${req.originalUrl.split('?')[0]}`, err);
+    return res.status(status).json({ error: `Error interno del servidor (referencia ${ref}). Si se repite, revisá el registro: journalctl -u chartech` });
+  }
+  res.status(status).json({ error: err.message });
 });
 
 const PORT = Number(process.env.PORT) || 3000;

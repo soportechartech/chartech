@@ -1,7 +1,7 @@
 // Clientes, lista de precios (modelos, servicios, precios) y cotizador
 import { Router } from 'express';
 import { q, tx } from '../db.js';
-import { h, bad, num, str } from '../util.js';
+import { h, bad, num, str, cleanEmail } from '../util.js';
 import { perm, can } from '../auth.js';
 
 export const customers = Router();
@@ -29,12 +29,16 @@ const C_FIELDS = ['name', 'phone', 'email', 'dni', 'address', 'notes'];
 customers.post('/', h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
+  b.email = cleanEmail(b.email);
   const id = q.run(`INSERT INTO customers(${C_FIELDS.join(',')}) VALUES(?,?,?,?,?,?)`, ...C_FIELDS.map((k) => str(b[k]))).lastInsertRowid;
   return q.get('SELECT * FROM customers WHERE id=?', id);
 }));
 customers.put('/:id', h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
+  // Solo se valida si el email cambió: un registro viejo con email mal cargado se puede seguir editando
+  const prev = q.get('SELECT email FROM customers WHERE id=?', req.params.id);
+  if (str(b.email) !== (prev?.email ?? null)) b.email = cleanEmail(b.email);
   q.run(`UPDATE customers SET ${C_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...C_FIELDS.map((k) => str(b[k])), req.params.id);
   return q.get('SELECT * FROM customers WHERE id=?', req.params.id);
 }));

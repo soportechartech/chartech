@@ -60,7 +60,7 @@ export async function settings(el, _, query) {
       bindSave(() => Object.fromEntries(Object.entries(formData($('#f'))).map(([k, v]) => [k, toList(v)])));
     },
     email() {
-      $('#sc').innerHTML = `<div class="grid g2"><div class="card"><div class="card-h"><h3>Servidor de correo (SMTP)</h3>${s.email_ok ? '<span class="badge ok">Configurado</span>' : '<span class="badge warn">Sin configurar</span>'}</div><div class="card-b"><form class="fg c2" id="f">
+      $('#sc').innerHTML = `<div class="grid g2"><div class="card"><div class="card-h"><h3>Servidor de correo (SMTP)</h3>${s.email_ok ? '<span class="badge ok">Configurado</span>' : '<span class="badge warn">Sin configurar</span>'}</div><div class="card-b">${s.smtp_env ? '<div class="small muted mb">🔒 Hay datos SMTP definidos en <b>config.env</b> del servidor: tienen prioridad sobre los de este formulario.</div>' : ''}<form class="fg c2" id="f">
         <label class="f">Servidor<input name="smtp_host" value="${esc(s.smtp_host)}" placeholder="smtp.gmail.com"></label><label class="f">Puerto<input name="smtp_port" data-num value="${s.smtp_port}"></label>
         <label class="f">Usuario<input name="smtp_user" value="${esc(s.smtp_user)}" placeholder="tucuenta@gmail.com"></label><label class="f">Contraseña<input name="smtp_pass" type="password" value="${esc(s.smtp_pass)}" placeholder="contraseña de aplicación"></label>
         <label class="f spanall">Remitente<input name="smtp_from" value="${esc(s.smtp_from)}" placeholder="CharTech <tucuenta@gmail.com>"></label>

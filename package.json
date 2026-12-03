@@ -8,13 +8,17 @@
   "scripts": {
     "start": "node --env-file-if-exists=config.env server.js",
     "backup": "node --env-file-if-exists=config.env scripts/backup.js",
-    "reset-password": "node --env-file-if-exists=config.env scripts/reset-password.js"
+    "reset-password": "node --env-file-if-exists=config.env scripts/reset-password.js",
+    "migrate": "node --env-file-if-exists=config.env scripts/migrate.js",
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "express": "^4.21.2",
-    "nodemailer": "^6.9.16",
+    "nodemailer": "^10.6.3",
     "qrcode": "^1.5.4"
   }
 }

@@ -4,7 +4,7 @@ import { q, tx } from '../db.js';
 import { h, bad, num, str, getSettings, setSetting, waLink, fill, firstName, fdate } from '../util.js';
 import { perm, can, hashPw, ROLES } from '../auth.js';
 import { ORDER_SELECT, withBalance } from '../orders-core.js';
-import { sendMail, emailConfigured } from '../mailer.js';
+import { sendMail, emailConfigured, smtpFromEnv } from '../mailer.js';
 import { backupNow, listBackups, backupPath } from '../backup.js';
 
 export const r = Router();
@@ -153,19 +153,19 @@ r.get('/search', h((req) => {
 }));
 
 // ---------- Configuración ----------
-r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.ai_api_key = s.ai_api_key ? '••••••••' : ''; s.ai_key_env = !!process.env.GEMINI_API_KEY; s.email_ok = emailConfigured(); return s; }));
+r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.ai_api_key = s.ai_api_key ? '••••••••' : ''; s.ai_key_env = !!process.env.GEMINI_API_KEY; s.smtp_env = smtpFromEnv(); s.email_ok = emailConfigured(); return s; }));
 r.put('/settings', perm('settings'), h((req) => {
   const b = req.body || {};
   for (const [k, v] of Object.entries(b)) {
     if (['smtp_pass', 'ai_api_key'].includes(k) && (v === '••••••••')) continue;
-    if (['email_ok', 'ai_key_env'].includes(k)) continue;
+    if (['email_ok', 'ai_key_env', 'smtp_env'].includes(k)) continue;
     if (k === 'ai_api_key') { setSetting(k, String(v || '').trim()); continue; }
     setSetting(k, v);
   }
   return { ok: true };
 }));
 r.post('/settings/test-email', perm('settings'), h(async (req) => {
-  await sendMail({ to: req.body?.to, subject: 'Prueba de email · CharTech', text: 'Si recibiste este mensaje, el envío de emails está funcionando correctamente. ✅' });
+  await sendMail({ to: req.body?.to, by: req.user.id, subject: 'Prueba de email · CharTech', text: 'Si recibiste este mensaje, el envío de emails está funcionando correctamente. ✅' });
   return { ok: true };
 }));
 

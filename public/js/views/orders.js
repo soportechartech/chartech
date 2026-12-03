@@ -445,7 +445,7 @@ export async function detail(el, [id]) {
     productSearch($('#ps', m.el), { kind: 'repuesto', onPick: (p) => {
       m.close();
       modal({ title: esc(p.name), body: `<form class="fg c2" id="pf"><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio al cliente<input name="unit_price" data-num value="0" inputmode="decimal"><small>$0 = incluido en el servicio</small></label></form>
-        <div class="small muted mt-s">Stock disponible: ${p.stock} · costo ${money(p.cost)} · precio sugerido ${money(p.price)}</div>`,
+        <div class="small muted mt-s">Stock disponible: ${p.stock}${can('finance') ? ` · costo ${money(p.cost)}` : ''} · precio sugerido ${money(p.price)}</div>`,
       actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (el) => { const d = formData($('#pf', el)); await api.post(`/orders/${o.id}/items`, { kind: 'repuesto', product_id: p.id, qty: d.qty || 1, unit_price: d.unit_price || 0 }); toast('Repuesto agregado y descontado del stock'); refresh(); } }] });
     } });
   }

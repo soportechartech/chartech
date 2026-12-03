@@ -2,7 +2,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { q } from './db.js';
 
-export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+// expose=true: el mensaje fue escrito para el usuario y se puede mostrar tal cual (también en errores 5xx)
+export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; this.expose = true; } }
 export const bad = (msg) => new HttpError(400, msg);
 export const notFound = (msg = 'No encontrado') => new HttpError(404, msg);
 
@@ -69,3 +70,29 @@ export function publicUrl(req) {
 }
 export const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
 export const notify = (message, link) => q.run('INSERT INTO notifications(message,link) VALUES(?,?)', message, link);
+
+// ---------- Email: validación estricta de una única dirección ----------
+// Acepta solo "usuario@dominio.tld" en ASCII (los dominios internacionales se cargan en formato xn--).
+// Rechaza listas (coma/punto y coma), nombres con <>, comentarios (), comillas, grupos, espacios y saltos de línea:
+// así ninguna dirección puede terminar enviándose a otro destinatario o dominio.
+const LOCAL_RE = /^[A-Za-z0-9!#$%&*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&*+/=?^_`{|}~-]+)*$/;
+const DOMAIN_RE = /^(?=.{4,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/;
+export function isEmail(v) {
+  if (typeof v !== 'string' || v.length > 254) return false;
+  const at = v.lastIndexOf('@');
+  if (at < 1 || v.indexOf('@') !== at) return false;
+  const local = v.slice(0, at); const domain = v.slice(at + 1);
+  return local.length <= 64 && LOCAL_RE.test(local) && DOMAIN_RE.test(domain);
+}
+// Para formularios: '' → null; inválido → error 400; válido → dirección con el dominio en minúsculas.
+export function cleanEmail(v, label = 'El email') {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  if (!isEmail(s)) throw bad(`${label} no es válido. Cargá una sola dirección, por ejemplo nombre@gmail.com`);
+  const at = s.lastIndexOf('@');
+  return s.slice(0, at) + '@' + s.slice(at + 1).toLowerCase();
+}
+// Texto para encabezados (asunto, nombre del remitente): sin saltos de línea ni caracteres de control.
+export function cleanHeader(v, max = 200) {
+  return String(v ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, max);
+}

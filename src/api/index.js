@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../auth.js';
+import { requireAuth, hideCosts } from '../auth.js';
 import auth from './auth.js';
 import orders from './orders.js';
 import { customers, catalog } from './catalog.js';
@@ -10,6 +10,7 @@ import ai from './ai.js';
 const api = Router();
 api.use('/auth', auth);
 api.use(requireAuth);
+api.use(hideCosts);
 api.use('/orders', orders);
 api.use('/customers', customers);
 api.use('/catalog', catalog);
