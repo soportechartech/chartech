@@ -177,7 +177,11 @@ Desde ahora CharTech **arranca solo al prender la netbook** (sin iniciar sesión
 #### 3) Dejarla como servidor (tapa cerrada, sin suspensión)
 ```bash
 sudo mkdir -p /etc/systemd/logind.conf.d
-printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' | sudo tee /etc/systemd/logind.conf.d/chartech.conf
+echo "[Login]" | sudo tee /etc/systemd/logind.conf.d/chartech.conf
+echo "HandleLidSwitch=ignore" | sudo tee -a /etc/systemd/logind.conf.d/chartech.conf
+echo "HandleLidSwitchExternalPower=ignore" | sudo tee -a /etc/systemd/logind.conf.d/chartech.conf
+echo "HandleLidSwitchDocked=ignore" | sudo tee -a /etc/systemd/logind.conf.d/chartech.conf
+cat /etc/systemd/logind.conf.d/chartech.conf
 sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
 sudo systemctl restart systemd-logind
 hostname -I
