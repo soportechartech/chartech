@@ -1,5 +1,6 @@
 import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, waUrl } from '../lib.js';
 import { sendWhatsApp } from './orders.js';
+import { aiOn, openAssistant } from '../ai.js';
 
 const orderLi = (o, extra = '') => `<div class="li click" data-o="${o.id}"><div class="dev-ic">${icon('phone')}</div><div class="grow"><div class="t1">${esc(device(o))} <span class="muted small">· ${esc(o.code)}</span></div><div class="t2">${esc(o.customer_name)}${o.problem ? ' · ' + esc(o.problem) : ''}</div></div>${extra}</div>`;
 const bindOrders = (root, list) => {
@@ -15,7 +16,7 @@ export async function dashboard(el) {
   const maxN = Math.max(1, ...d.open.map((x) => x.n));
   const all = [...d.ready, ...d.overdue, ...d.recent, ...d.budgets];
   el.innerHTML = `<div class="hero mb"><div style="position:relative;z-index:1"><h1>${hi}, ${esc(state.user.name.split(' ')[0])} 👋</h1><p>${new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })} · ${inShop} equipo(s) en el taller${d.ready.length ? ` · ${d.ready.length} para entregar` : ''}</p></div>
-    <div class="row wrap" style="position:relative;z-index:1">${can('orders') ? `<a class="btn primary" href="#/ordenes/nueva">${icon('plus')} Nueva orden</a>` : ''}${can('prices.view') ? `<a class="btn" href="#/cotizador">${icon('calc')} Cotizar</a>` : ''}${can('sales') ? `<a class="btn" href="#/ventas">${icon('cart')} Vender</a>` : ''}</div></div>
+    <div class="row wrap" style="position:relative;z-index:1">${can('orders') ? `<a class="btn primary" href="#/ordenes/nueva">${icon('plus')} Nueva orden</a>` : ''}${can('prices.view') ? `<a class="btn" href="#/cotizador">${icon('calc')} Cotizar</a>` : ''}${can('sales') ? `<a class="btn" href="#/ventas">${icon('cart')} Vender</a>` : ''}${aiOn() ? `<button class="btn ai" id="h-ai">${icon('sparkle')} Resumen con IA</button>` : ''}</div></div>
   <div class="grid g4 mb">
     <a class="card stat" href="#/ordenes" style="color:inherit"><div class="ic">${icon('wrench')}</div><div><div class="l">En el taller</div><div class="v">${inShop}</div><div class="s">${state.user.role === 'tecnico' ? `${d.mine} asignadas a vos` : 'órdenes abiertas'}</div></div></a>
     <a class="card stat" href="#/ordenes?tab=ready" style="color:inherit"><div class="ic ok">${icon('check')}</div><div><div class="l">Listos para retirar</div><div class="v">${d.ready.length}</div><div class="s">avisá con un click</div></div></a>
@@ -40,6 +41,7 @@ export async function dashboard(el) {
     ${d.expiring && d.cashToday ? `<a class="card notice" href="#/garantias?state=expiring" style="color:inherit">${icon('shield')}<div><b>${d.expiring} garantía(s)</b> vencen en los próximos 7 días.</div></a>` : ''}
   </div></div>`;
   bindOrders(el, all);
+  if ($('#h-ai')) $('#h-ai').onclick = () => openAssistant({ prompt: 'Dame el resumen del día: qué tengo pendiente, qué está atrasado, qué hay para entregar o avisar, y qué debería priorizar hoy.' });
 }
 
 // ---------- Caja ----------
@@ -97,7 +99,8 @@ export async function reports(el, _, query) {
   const presets = { mes: [t.slice(0, 8) + '01', t], ant: (() => { const d = new Date(t.slice(0, 8) + '01T12:00:00'); d.setDate(0); const e = d.toISOString().slice(0, 10); return [e.slice(0, 8) + '01', e]; })(), d30: [addDays(t, -29), t], anio: [t.slice(0, 4) + '-01-01', t] };
   let [from, to] = [query.from || presets.mes[0], query.to || presets.mes[1]];
   el.innerHTML = pageHead('Reportes', 'Cómo viene el negocio', `<div class="seg" id="pre">${[['mes', 'Este mes'], ['ant', 'Mes anterior'], ['d30', 'Últimos 30 días'], ['anio', 'Este año']].map(([k, l]) => `<button data-p="${k}">${l}</button>`).join('')}</div>
-    <input type="date" id="f1" value="${from}" style="width:auto"><input type="date" id="f2" value="${to}" style="width:auto"><button class="btn" id="csv">${icon('download')} Exportar caja</button>`) + '<div id="rb"></div>';
+    <input type="date" id="f1" value="${from}" style="width:auto"><input type="date" id="f2" value="${to}" style="width:auto"><button class="btn" id="csv">${icon('download')} Exportar caja</button>${aiOn() ? `<button class="btn ai" id="r-ai">${icon('sparkle')} Analizar con IA</button>` : ''}`) + '<div id="rb"></div>';
+  if ($('#r-ai')) $('#r-ai').onclick = () => openAssistant({ prompt: `Analizá las finanzas del ${fdate(from)} al ${fdate(to)}: cómo viene el negocio, comparación con el período anterior, qué servicios y productos dejan más ganancia, qué gastos revisar y 3 recomendaciones concretas para mejorar.` });
   const load = async () => {
     $('#rb').innerHTML = loading();
     const r = await api.get('/reports' + qs({ from, to }));

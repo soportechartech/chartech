@@ -1,3 +1,4 @@
+import { aiOn, aiDiagnose, openAssistant, rewriteBar } from '../ai.js';
 import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, debounce, openWhatsApp, copyText, resizeImage, lightbox, customerPicker } from '../lib.js';
 import { checklistWidget, diagramWidget, patternWidget, pricePicker, productSearch, MARK_TYPES } from './widgets.js';
 
@@ -17,17 +18,19 @@ export async function sendWhatsApp(o, type = 'status') {
 export async function composer(o, type = 'status', after) {
   const load = async (t) => api.get(`/orders/${o.id}/message${qs({ type: t })}`);
   let m = await load(type);
+  const rw = rewriteBar(() => $('#mtext'));
   modal({ title: 'Mensaje al cliente', size: 'wide', body: `
     <div class="row between wrap mb"><div class="seg" id="mt"><button data-t="status" class="${type === 'status' ? 'on' : ''}">Aviso de estado</button><button data-t="budget" class="${type === 'budget' ? 'on' : ''}">Presupuesto</button></div>
       <span class="small muted">${icon('phone', 14)} ${esc(o.customer_phone || 'sin teléfono')} · ${icon('mail', 14)} ${esc(o.customer_email || 'sin email')}</span></div>
     <textarea id="mtext" style="min-height:220px">${esc(m.text)}</textarea>
+    ${rw.html}
     <div class="small muted mt-s">Podés editar el texto antes de enviarlo. Los mensajes base se cambian en Configuración → Mensajes.</div>`,
   actions: [
     { label: `${icon('copy')} Copiar`, onClick: (el) => { copyText($('#mtext', el).value); return false; } },
     { label: `${icon('mail')} Enviar email`, onClick: async (el) => { if (!o.customer_email) { toast('El cliente no tiene email cargado', 'err'); return false; } await api.post(`/orders/${o.id}/notify`, { type, channel: 'email', text: $('#mtext', el).value }); toast('Email enviado'); after?.(); } },
     { label: `${icon('wa')} Enviar por WhatsApp`, cls: 'wa', onClick: async (el) => { const text = $('#mtext', el).value; if (!o.customer_phone) { toast('El cliente no tiene teléfono', 'err'); return false; } await openWhatsApp(async () => (await api.post(`/orders/${o.id}/notify`, { type, channel: 'whatsapp', text })).wa_url); after?.(); } },
   ],
-  onMount: (el) => $$('#mt button', el).forEach((b) => b.onclick = async () => { type = b.dataset.t; $$('#mt button', el).forEach((x) => x.classList.toggle('on', x === b)); m = await load(type); $('#mtext', el).value = m.text; }) });
+  onMount: (el) => rw.bind(el) || $$('#mt button', el).forEach((b) => b.onclick = async () => { type = b.dataset.t; $$('#mt button', el).forEach((x) => x.classList.toggle('on', x === b)); m = await load(type); $('#mtext', el).value = m.text; }) });
 }
 export function printMenu(o) {
   const go = (k) => window.open(`/imprimir/${k}/${o.id}`, '_blank');
@@ -294,6 +297,7 @@ export async function detail(el, [id]) {
       <button class="btn" id="b-bud">${icon('send')} Presupuesto por WhatsApp</button>
       <button class="btn" id="b-msg">${icon('mail')} Mensaje / email</button>
       <button class="btn" id="b-print">${icon('printer')} Imprimir</button>
+      ${aiOn() ? `<button class="btn ai" id="b-ai">${icon('sparkle')} Diagnóstico IA</button><button class="btn ghost" id="b-ask" title="Preguntarle a la IA sobre esta orden">${icon('sparkle')} Preguntar</button>` : ''}
       ${!closed ? `<button class="btn ${o.status_kind === 'ready' ? 'primary' : ''}" id="b-del">${icon('check')} Entregar</button>` : `<button class="btn" id="b-war">${icon('shield')} Ingresar por garantía</button>`}
       ${can('orders.delete') ? `<button class="btn ghost danger icon" id="b-rm" title="Eliminar orden">${icon('trash')}</button>` : ''}
     </div>
@@ -372,6 +376,7 @@ export async function detail(el, [id]) {
     $('#b-bud').onclick = () => { if (!o.items.length) return toast('Cargá al menos un trabajo para presupuestar', 'err'); sendWhatsApp(o, 'budget').then(refresh); };
     $('#b-msg').onclick = () => composer(o, 'status', refresh);
     $('#b-print').onclick = () => printMenu(o);
+    if ($('#b-ai')) { $('#b-ai').onclick = () => aiDiagnose(o, refresh); $('#b-ask').onclick = () => openAssistant({ order: o }); }
     if ($('#b-del')) $('#b-del').onclick = () => deliverModal(o, refresh);
     if ($('#b-war')) $('#b-war').onclick = () => { location.hash = `#/ordenes/nueva?warranty_of=${o.id}`; };
     if ($('#b-rm')) $('#b-rm').onclick = async () => { if (await confirmBox(`¿Eliminar la orden ${esc(o.code)}? Se devuelven al stock los repuestos usados. Esta acción no se puede deshacer.`, { ok: 'Eliminar', danger: true })) { await api.del(`/orders/${o.id}`).catch(fail); toast('Orden eliminada'); location.hash = '#/ordenes'; } };

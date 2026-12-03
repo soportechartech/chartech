@@ -1,3 +1,4 @@
+import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading } from './lib.js';
 
 const ROUTES = [
@@ -84,6 +85,7 @@ function renderShell() {
       <div class="search rel" id="gsearch">${icon('search')}<input placeholder="Buscar orden, cliente, IMEI, repuesto…" autocomplete="off"><span class="kbd">Ctrl K</span><div class="dropdown" hidden></div></div>
       <div class="top-actions">
         ${can('orders') ? `<a class="btn primary" href="#/ordenes/nueva">${icon('plus')}<span class="hide-m">Nueva orden</span></a>` : ''}
+        ${aiTopButton()}
         <button class="btn ghost icon" data-theme-ic title="Modo claro / oscuro"></button>
         <div class="rel"><button class="btn ghost icon bell" id="bell" title="Notificaciones">${icon('bell')}</button></div>
       </div>
@@ -95,14 +97,14 @@ function renderShell() {
   $('#menu').onclick = () => { sb.classList.add('open'); scrim.classList.add('open'); };
   scrim.onclick = () => { sb.classList.remove('open'); scrim.classList.remove('open'); };
   $('#ubox').onclick = userMenu;
-  setupSearch(); setupBell();
+  setupSearch(); setupBell(); bindAiTop();
 }
 
 function userMenu() {
   modal({ title: 'Mi cuenta', body: `<div class="row" style="margin-bottom:18px"><div class="avatar" style="width:46px;height:46px">${esc(initials(state.user.name))}</div><div><b>${esc(state.user.name)}</b><div class="muted small">@${esc(state.user.username)} · ${esc(state.user.role_name)}</div></div></div>
     <div class="section-t">Cambiar contraseña</div><form class="fg" id="pw"><label class="f">Contraseña actual<input type="password" name="current"></label><label class="f">Nueva contraseña<input type="password" name="password" minlength="6"></label></form>`,
   actions: [
-    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout'); state.user = null; location.hash = '#/login'; renderLogin(); } },
+    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout'); state.user = null; closeAssistant(); sessionStorage.removeItem('ct_ai_chat_v1'); location.hash = '#/login'; renderLogin(); } },
     { label: 'Guardar contraseña', cls: 'primary', onClick: async (el) => { const d = formData($('#pw', el)); if (!d.password) return toast('Escribí la nueva contraseña', 'err') || false; await api.post('/auth/password', d); toast('Contraseña actualizada'); } },
   ] });
 }

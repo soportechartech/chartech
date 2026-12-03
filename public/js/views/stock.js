@@ -1,5 +1,6 @@
 import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, waUrl, customerPicker } from '../lib.js';
 import { productSearch } from './widgets.js';
+import { aiOn, openAssistant } from '../ai.js';
 
 const stockBadge = (p) => `<span class="badge ${p.stock <= 0 ? 'danger' : p.stock <= p.min_stock ? 'warn' : 'ok'}">${p.stock}</span>`;
 const MOV = { inicial: 'Stock inicial', ajuste: 'Ajuste', compra: 'Compra', venta: 'Venta', uso_reparacion: 'Usado en reparación', devolucion: 'Devolución' };
@@ -13,7 +14,7 @@ async function products(el, kind, query) {
   const suppliers = can('suppliers.view') ? await api.get('/suppliers').catch(() => []) : [];
   const title = kind === 'repuesto' ? 'Repuestos' : 'Accesorios';
   el.innerHTML = pageHead(title, kind === 'repuesto' ? 'Módulos, baterías, pines y todo lo que usás en las reparaciones' : 'Fundas, vidrios templados, cargadores y todo lo que vendés en el mostrador',
-    `${kind === 'accesorio' && can('sales') ? `<a class="btn" href="#/ventas">${icon('cart')} Venta mostrador</a>` : ''}${edit ? `<button class="btn primary" id="np">${icon('plus')} Nuevo ${kind}</button>` : ''}`) + `
+    `${aiOn() ? `<button class="btn ai" id="p-ai">${icon('sparkle')} ¿Qué compro?</button>` : ''}${kind === 'accesorio' && can('sales') ? `<a class="btn" href="#/ventas">${icon('cart')} Venta mostrador</a>` : ''}${edit ? `<button class="btn primary" id="np">${icon('plus')} Nuevo ${kind}</button>` : ''}`) + `
   <div class="grid g4 mb" id="kp"></div>
   <div class="card"><div class="card-h" style="flex-wrap:wrap"><div class="row wrap"><div class="search" style="max-width:320px">${icon('search')}<input id="q" placeholder="Nombre, código, modelo compatible…" value="${esc(query.q || '')}"></div>
     <select id="cat" style="width:auto">${opts(cats, '', { empty: 'Todas las categorías' })}</select><label class="check small"><input type="checkbox" id="low" ${query.low ? 'checked' : ''}> Solo stock bajo</label></div></div><div id="tbl">${loading()}</div></div>`;
@@ -66,6 +67,7 @@ async function products(el, kind, query) {
   };
   $('#q').oninput = debounce(load, 200); $('#cat').onchange = load; $('#low').onchange = load;
   if ($('#np')) $('#np').onclick = () => form();
+  if ($('#p-ai')) $('#p-ai').onclick = () => openAssistant({ prompt: kind === 'repuesto' ? '¿Qué repuestos tengo que comprar? Agrupalo por proveedor, con cantidades y costo estimado.' : '¿Qué accesorios tengo que reponer? Agrupalo por proveedor, con cantidades y costo estimado.' });
   await load();
 }
 

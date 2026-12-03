@@ -112,8 +112,9 @@ r.get('/dashboard', h((req) => {
 }));
 
 // ---------- Reportes ----------
-r.get('/reports', perm('finance'), h((req) => {
-  const from = req.query.from || today().slice(0, 8) + '01'; const to = req.query.to || today();
+r.get('/reports', perm('finance'), h((req) => computeReport(req.query.from || today().slice(0, 8) + '01', req.query.to || today())));
+// Reporte del período (también lo usa el asistente de IA)
+export function computeReport(from, to) {
   const R = (sql, ...p) => q.get(sql, from, to, ...p);
   const cash = R("SELECT COALESCE(SUM(CASE WHEN type='ingreso' THEN amount ELSE 0 END),0) ingresos, COALESCE(SUM(CASE WHEN type='egreso' THEN amount ELSE 0 END),0) egresos FROM cash_movements WHERE date(created_at) BETWEEN ? AND ?");
   const delivered = q.all(`SELECT o.id, o.technician_id, COALESCE((SELECT SUM(qty*unit_price) FROM order_items WHERE order_id=o.id),0) total, COALESCE((SELECT SUM(qty*unit_cost) FROM order_items WHERE order_id=o.id),0) cost
@@ -136,7 +137,7 @@ r.get('/reports', perm('finance'), h((req) => {
   const grossProfit = (repairs.total - repairs.cost) + (salesTot.total - salesTot.cost);
   return { from, to, cash, repairs, sales: salesTot, expensesOp, grossProfit, netProfit: grossProfit - expensesOp, daily, byMethod, incomeByCat, expByCat, topServices, topProducts, byTech, created, topBrands,
     avgTicket: repairs.n ? repairs.total / repairs.n : 0 };
-}));
+}
 
 // ---------- Notificaciones y búsqueda ----------
 r.get('/notifications', h(() => ({ unread: q.get('SELECT COUNT(*) n FROM notifications WHERE read=0').n, items: q.all('SELECT * FROM notifications ORDER BY id DESC LIMIT 20') })));
@@ -152,12 +153,13 @@ r.get('/search', h((req) => {
 }));
 
 // ---------- Configuración ----------
-r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.email_ok = emailConfigured(); return s; }));
+r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.ai_api_key = s.ai_api_key ? '••••••••' : ''; s.ai_key_env = !!process.env.GEMINI_API_KEY; s.email_ok = emailConfigured(); return s; }));
 r.put('/settings', perm('settings'), h((req) => {
   const b = req.body || {};
   for (const [k, v] of Object.entries(b)) {
-    if (k === 'smtp_pass' && (v === '••••••••')) continue;
-    if (['email_ok'].includes(k)) continue;
+    if (['smtp_pass', 'ai_api_key'].includes(k) && (v === '••••••••')) continue;
+    if (['email_ok', 'ai_key_env'].includes(k)) continue;
+    if (k === 'ai_api_key') { setSetting(k, String(v || '').trim()); continue; }
     setSetting(k, v);
   }
   return { ok: true };

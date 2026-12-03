@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, supplier_id INTEGER
 CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY, purchase_id INTEGER NOT NULL REFERENCES purchases(id) ON DELETE CASCADE, product_id INTEGER REFERENCES products(id) ON DELETE SET NULL, description TEXT, qty REAL, unit_cost REAL);
 CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL, name TEXT, phone TEXT, date TEXT NOT NULL, time TEXT, duration INTEGER DEFAULT 30, device TEXT, reason TEXT, status TEXT DEFAULT 'pendiente', order_id INTEGER, user_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')));
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, message TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS ai_usage(id INTEGER PRIMARY KEY, user_id INTEGER, feature TEXT, model TEXT, tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE INDEX IF NOT EXISTS ix_ai_usage_date ON ai_usage(created_at);
 CREATE INDEX IF NOT EXISTS ix_orders_status ON orders(status_id);
 CREATE INDEX IF NOT EXISTS ix_orders_customer ON orders(customer_id);
 CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);
@@ -92,6 +94,7 @@ export const DEFAULT_SETTINGS = {
   tpl_quote: 'Hola! 👋 Te paso el presupuesto para tu {equipo}:\n{items}\n*Total: {total}*\nValidez: {validez} días. Te esperamos en {negocio} ({direccion}). Horario: {horario}.',
   tpl_appointment: 'Hola {cliente}! Te recordamos tu turno en {negocio} el {fecha} a las {hora}. Dirección: {direccion}. ¡Te esperamos!',
   email_footer: 'Gracias por confiar en nosotros.',
+  ai_enabled: true, ai_api_key: '', ai_model: '', ai_roles: ['tecnico', 'mostrador'], ai_instructions: '', ai_photos: true,
   smtp_host: '', smtp_port: 587, smtp_secure: false, smtp_user: '', smtp_pass: '', smtp_from: '',
 };
 

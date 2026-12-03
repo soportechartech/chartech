@@ -24,6 +24,7 @@ Sistema propio para el local: órdenes de reparación, presupuestos, avisos por 
 | **Garantías** | Vigentes, por vencer y vencidas; botón para ingresar un reclamo vinculado a la orden original. |
 | **Agenda de turnos** | Semana con turnos, recordatorio por WhatsApp y “Recibir equipo” que crea la orden. |
 | **Reportes** | Ingresos, egresos, ganancia bruta y neta, ticket promedio, arreglos más hechos, marcas, técnicos, etc. Exporta la caja a Excel (CSV). |
+| **Asistente con IA (Gemini)** | Chat que consulta tus datos reales (órdenes, stock, precios, caja, finanzas), diagnóstico de órdenes con fotos, mejora de mensajes al cliente, análisis de reportes y “¿Qué compro?”. Ver sección 9. |
 | **Configuración** | Datos del negocio, mensajes, estados de reparación, listas, email, usuarios y copias de seguridad. |
 
 **Roles:** *Administrador* (todo), *Técnico* (órdenes, clientes, agenda, garantías; ve precios y stock pero no los modifica ni ve la caja) y *Mostrador* (lo del técnico + ventas, caja, cobros y cuentas corrientes).
@@ -153,7 +154,49 @@ Necesitás un dominio (por ejemplo `chartech.com.ar` en NIC Argentina o cualquie
 
 ---
 
-## 9. Copias de seguridad
+## 9. Asistente con inteligencia artificial (Google Gemini)
+
+CharTech se puede conectar con **Google Gemini** para que te ayude en el día a día. Es opcional: si no cargás una clave, el sistema funciona igual que siempre.
+
+### Activarlo (5 minutos, gratis)
+
+1. Entrá a **https://aistudio.google.com/apikey** con tu cuenta de Google.
+2. Aceptá los términos y tocá **Create API key** (crear clave). Copiá la clave (empieza con `AIza…`).
+3. En CharTech: *Configuración → Inteligencia artificial* → pegala en **Clave de API de Gemini** y tocá **Guardar**.
+4. Tocá **Probar conexión**. Si dice *Conectado*, arriba aparece el botón **Asistente IA** (también se abre con **Ctrl + J**).
+
+> Alternativa: en lugar de cargarla en pantalla, podés poner `GEMINI_API_KEY=tu_clave` en `config.env` (tiene prioridad). Con `GEMINI_MODEL=` podés forzar un modelo.
+
+### Qué hace
+
+| Dónde | Qué te ayuda a hacer |
+|---|---|
+| **Asistente IA** (botón de arriba) | Preguntale lo que quieras del negocio en castellano: *“¿qué tengo atrasado?”*, *“¿cómo viene el mes contra el anterior?”*, *“¿cuánto cobro un módulo de A32?”*, *“¿quién me debe plata?”*, *“¿cuántos vidrios templados me quedan?”*. Responde con los **datos reales** del sistema y con links a las órdenes. Podés adjuntar una foto (por ejemplo, de una placa) y pedirle que arme un WhatsApp para un cliente: te deja el botón listo y vos lo enviás. |
+| **Orden → Diagnóstico IA** | Lee la falla, el checklist, los daños marcados, las fotos y reparaciones parecidas que ya hiciste, y propone causas probables, qué revisar primero, el arreglo con **precio de tu lista** (lo agregás a la orden con un click), el texto para el cliente y una nota interna. |
+| **Orden → Preguntar** | Abre el asistente con esa orden como contexto. |
+| **Mensaje al cliente → Mejorar con IA** | Reescribe el WhatsApp/email: más amable, más corto, formal, corregir ortografía u ofrecer un accesorio. Con *Deshacer* volvés al original. |
+| **Inicio → Resumen con IA** | Qué tenés pendiente hoy y qué conviene priorizar. |
+| **Reportes → Analizar con IA** | Cómo viene el período comparado con el anterior y recomendaciones concretas. |
+| **Repuestos / Accesorios → ¿Qué compro?** | Lista de compras según stock mínimo y lo que más se vende, agrupada por proveedor. |
+
+En *Configuración → Inteligencia artificial* también podés: elegir el modelo, apagar la IA, elegir qué roles la usan (el administrador siempre puede), si se mandan las fotos en el diagnóstico, escribir **instrucciones para el asistente** (tus proveedores, garantías, horarios, qué no reparás…) y ver cuántas consultas se usaron en el mes.
+
+### Seguridad y privacidad
+
+- El asistente **solo lee** datos. No modifica órdenes, stock ni caja: los cambios los hacés vos tocando un botón.
+- Cada usuario solo puede consultar lo que su rol permite: un **técnico no puede preguntar por la caja ni las ganancias**.
+- A Google **nunca** se envían teléfonos, emails, DNI, direcciones, IMEI, claves o patrones de desbloqueo, ni contraseñas. Sí se envían nombres de clientes, equipos, fallas, precios y montos para poder responder.
+- En el **plan gratis** Google puede usar las consultas para mejorar sus productos. Si activás la facturación en AI Studio (plan pago), no las usa.
+- La IA puede equivocarse: revisá precios y montos importantes antes de usarlos.
+
+### Límites y costo
+
+- El plan gratis de Gemini tiene un límite de consultas por minuto y por día, que alcanza de sobra para un local. Si aparece *“Se alcanzó el límite de consultas”*, esperá un minuto (o hasta el otro día) o activá la facturación en AI Studio.
+- La IA necesita **internet**; el resto de CharTech sigue funcionando sin conexión.
+
+---
+
+## 10. Copias de seguridad
 
 - CharTech hace **una copia automática por día** y guarda las últimas 30 en `data\backups`. También podés crear una al instante en *Configuración → Respaldos* y descargarla.
 - **Recomendado:** guardar las copias fuera de la PC. Instalá **Google Drive para escritorio** (o usá OneDrive), copiá `config.env.ejemplo` como **`config.env`** y poné, por ejemplo:
@@ -166,7 +209,7 @@ Necesitás un dominio (por ejemplo `chartech.com.ar` en NIC Argentina o cualquie
 
 ---
 
-## 10. Mudanza a la netbook-servidor o a una VPS
+## 11. Mudanza a la netbook-servidor o a una VPS
 
 Todo lo importante está en la carpeta **`data`** (base de datos + fotos). Para mudarte: **detené CharTech**, copiá la carpeta `data` al equipo nuevo, instalá ahí y listo.
 
@@ -260,7 +303,7 @@ docker compose up -d
 
 ---
 
-## 11. Problemas comunes
+## 12. Problemas comunes
 
 | Problema | Solución |
 |---|---|
@@ -269,18 +312,20 @@ docker compose up -d
 | No abre desde el celular | Mismo WiFi, red “Privada” y ejecutar `Permitir acceso desde celulares` como administrador. |
 | WhatsApp no abre el chat | Instalá WhatsApp para Windows o iniciá sesión en web.whatsapp.com. Revisá que el número del cliente esté bien. |
 | El email da error | Revisá la contraseña de aplicación de Gmail (sección 7) y tocá *Probar*. |
+| La IA dice “clave inválida” | Volvé a copiar la clave de aistudio.google.com/apikey, pegala en *Configuración → Inteligencia artificial*, Guardar y Probar conexión. |
+| La IA dice “modelo no disponible” | En la misma pantalla elegí *Gemini 3.8 Flash* o *Último Flash*. |
 | Algo no funciona | Mirá `data\chartech.log`. |
 
 ---
 
-## 12. Archivos
+## 13. Archivos
 
 ```
 CharTech\
 ├─ INSTALAR.bat · INICIAR CharTech.bat · DETENER CharTech.bat
 ├─ Inicio automatico - ACTIVAR.bat / DESACTIVAR.bat
 ├─ Permitir acceso desde celulares (como administrador).bat
-├─ config.env.ejemplo       ← configuración opcional (puerto, carpetas)
+├─ config.env.ejemplo       ← configuración opcional (puerto, carpetas, clave de Gemini)
 ├─ data\                    ← TUS DATOS (se crea solo): chartech.db, uploads\, backups\
 ├─ public\                  ← pantallas del sistema
 ├─ src\ · server.js         ← servidor

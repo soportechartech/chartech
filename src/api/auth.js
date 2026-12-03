@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { q } from '../db.js';
 import { h, bad, getSettings } from '../util.js';
+import { aiConfig, aiAllowed, aiReady } from '../ai/gemini.js';
 import { createSession, destroySession, hashPw, checkPw, permsOf, requireAuth, loginGuard, loginFailed, loginOk, ROLES } from '../auth.js';
 
 const r = Router();
@@ -39,6 +40,7 @@ r.get('/me', requireAuth, h((req) => {
     user: { ...req.user, role_name: ROLES[req.user.role] }, perms: permsOf(req.user), settings,
     statuses: q.all('SELECT id,name,color,sort,kind FROM statuses ORDER BY sort'),
     users: q.all('SELECT id,name,role FROM users WHERE active=1 ORDER BY name'),
+    ai: (() => { const c = aiConfig(); return { ready: aiReady(c), allowed: aiAllowed(req.user, c) }; })(),
   };
 }));
 
