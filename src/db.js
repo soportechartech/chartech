@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runMigrations } from './migrations.js';
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = path.resolve(APP_DIR, process.env.DATA_DIR || 'data');
@@ -124,6 +125,7 @@ const DEFAULT_MODELS = {
 };
 
 export function migrate() {
+  const hadData = (() => { try { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").get() && db.prepare('SELECT COUNT(*) n FROM users').get().n > 0; } catch { return false; } })();
   db.exec(SCHEMA);
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, JSON.stringify(v));
@@ -137,5 +139,7 @@ export function migrate() {
     for (const [b, list] of Object.entries(DEFAULT_MODELS)) for (const m of list) q.run('INSERT OR IGNORE INTO models(brand,model) VALUES(?,?)', b, m);
   }
   q.run("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')");
+  // Migraciones versionadas (1.2+): cambios aditivos con copia de seguridad previa
+  return runMigrations(db, { backupDir: BACKUP_DIR, hadData });
 }
-migrate();
+export const migration = migrate();

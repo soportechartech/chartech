@@ -7,8 +7,9 @@ const pad = (n) => String(n).padStart(2, '0');
 function stamp(d = new Date()) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`; }
 
 export function listBackups() {
-  return fs.readdirSync(BACKUP_DIR).filter((f) => /^chartech-.*\.db$/.test(f)).sort().reverse()
-    .map((f) => { const st = fs.statSync(path.join(BACKUP_DIR, f)); return { name: f, size: st.size, created_at: st.mtime.toISOString() }; });
+  return fs.readdirSync(BACKUP_DIR).filter((f) => /^chartech-.*\.db$/.test(f))
+    .map((f) => { const st = fs.statSync(path.join(BACKUP_DIR, f)); return { name: f, size: st.size, created_at: st.mtime.toISOString(), premigration: f.startsWith('chartech-premigracion-') }; })
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 export function backupNow() {
   const name = `chartech-${stamp()}.db`;
@@ -16,7 +17,8 @@ export function backupNow() {
   if (fs.existsSync(file)) fs.unlinkSync(file);
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   const all = listBackups();
-  for (const b of all.slice(KEEP)) fs.unlinkSync(path.join(BACKUP_DIR, b.name));
+  // Solo se rotan las copias diarias/manuales; las "premigracion" se guardan hasta que las borres a mano
+  for (const b of all.filter((x) => !x.premigration).slice(KEEP)) fs.unlinkSync(path.join(BACKUP_DIR, b.name));
   return name;
 }
 export function backupPath(name) {
