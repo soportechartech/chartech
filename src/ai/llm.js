@@ -60,9 +60,12 @@ class ApiError extends Error {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const retryAfter = (res) => { const v = Number(res.headers.get('retry-after')); return Number.isFinite(v) && v > 0 ? v * 1000 : 0; };
 
-async function once(url, init, providerObj) {
+async function once(url, init, providerObj, deadline) {
+  // Con deadline, cada llamada solo puede usar el tiempo que le queda a la consulta completa
+  const left = deadline ? deadline - Date.now() : TIMEOUT_MS;
+  if (left < 3000) throw new ApiError(0, 'timeout', 'timeout');
   let res;
-  try { res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) }); }
+  try { res = await fetch(url, { ...init, signal: AbortSignal.timeout(Math.min(TIMEOUT_MS, left)) }); }
   catch (e) { throw new ApiError(0, e.name === 'TimeoutError' ? 'timeout' : (e.cause?.code || e.message), e.name === 'TimeoutError' ? 'timeout' : 'network'); }
   const data = await res.json().catch(() => ({}));
   // OpenRouter a veces responde 200 con un error adentro
@@ -73,14 +76,16 @@ async function once(url, init, providerObj) {
   throw err;
 }
 // Reintenta errores temporales (servidor saturado, caído o red) con espera creciente.
-async function withRetry(fn) {
+async function withRetry(fn, deadline) {
   let last;
   for (let i = 0; i <= DELAYS.length; i++) {
     try { return await fn(); } catch (e) {
       last = e;
       const temporary = RETRY_STATUS.has(e.status) || e.kind === 'network' || (e.status === 429 && e.retryAfter && e.retryAfter <= 8000);
       if (!temporary || e.kind === 'timeout' || i === DELAYS.length) break;
-      await sleep(Math.min(Math.max(DELAYS[i], e.retryAfter || 0), 10000));
+      const wait = Math.min(Math.max(DELAYS[i], e.retryAfter || 0), 10000);
+      if (deadline && Date.now() + wait + 5000 > deadline) break; // no queda tiempo para otro intento
+      await sleep(wait);
     }
   }
   throw last;
@@ -91,7 +96,7 @@ function friendly(e, cfg, model) {
   const name = PROVIDERS[cfg.provider].short;
   const d = String(e.detail || '').replace(/\s+/g, ' ').slice(0, 220);
   const det = d ? ` (Detalle: ${e.status ? `${e.status} · ` : ''}${d})` : '';
-  if (e.kind === 'timeout') return new HttpError(424, `${name} tardó demasiado en responder. Probá de nuevo o elegí un modelo más rápido.`);
+  if (e.kind === 'timeout') return Object.assign(new HttpError(424, `${name} tardó demasiado en responder. Probá de nuevo, hacé una pregunta más concreta o elegí un modelo más rápido en Configuración → Inteligencia artificial.`), { timeout: true });
   if (e.kind === 'network') return new HttpError(424, `No se pudo conectar con ${name}. Revisá la conexión a internet.${det}`);
   if (e.status === 401 || /api key|api_key|invalid.*key|incorrect.*key|authentication/i.test(d)) return new HttpError(400, `La clave de ${name} no es válida o fue revocada. Revisala en Configuración → Inteligencia artificial.${det}`);
   if (e.status === 402 || /credit|billing|insufficient|quota exceeded/i.test(d)) return new HttpError(402, `La cuenta de ${name} no tiene saldo o crédito disponible.${det}`);
@@ -111,7 +116,7 @@ function logUsage(user, feature, cfg, model, usage, error) {
 
 // ---------- Llamada principal ----------
 // messages: formato neutro (ver providers.js). tools: [{ name, description, parameters }]. toolMode: 'none' para forzar texto.
-export async function ai({ system, messages, tools, json = false, toolMode, feature = 'chat', user, cfg = aiConfig() }) {
+export async function ai({ system, messages, tools, json = false, toolMode, feature = 'chat', user, cfg = aiConfig(), deadline }) {
   if (cfg.keyError) throw new HttpError(400, 'No se pudo leer la clave de IA guardada (¿restauraste una copia de otra PC?). Volvé a pegarla en Configuración → Inteligencia artificial.');
   if (!cfg.key) throw new HttpError(400, 'Falta configurar la clave de IA (Configuración → Inteligencia artificial).');
   if (!cfg.enabled) throw new HttpError(400, 'La inteligencia artificial está desactivada en Configuración.');
@@ -121,14 +126,15 @@ export async function ai({ system, messages, tools, json = false, toolMode, feat
   const msgs = [...messages]; while (msgs.length && msgs[0].role !== 'user') msgs.shift();
   const run = async (model) => {
     const { url, body } = p.build({ model, system, messages: msgs, tools, toolMode, json });
-    const data = await withRetry(() => once(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...p.headers(cfg.key) }, body: JSON.stringify(body) }, p));
+    const data = await withRetry(() => once(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...p.headers(cfg.key) }, body: JSON.stringify(body) }, p, deadline), deadline);
     return p.parse(data, model);
   };
   let out; let usedModel = cfg.model;
   try { out = await run(cfg.model); }
   catch (e) {
     if (!(e instanceof ApiError)) throw e;
-    const canFallback = cfg.fallback && cfg.fallback !== cfg.model && (e.status >= 500 || e.status === 404 || e.status === 429 || e.kind);
+    const canFallback = cfg.fallback && cfg.fallback !== cfg.model && (e.status >= 500 || e.status === 404 || e.status === 429 || e.kind)
+      && (!deadline || deadline - Date.now() > 10000);
     console.error(`[ia] ${cfg.provider}/${cfg.model} falló: ${e.status || e.kind} ${e.detail}`);
     if (!canFallback) { logUsage(user, feature, cfg, cfg.model, null, `${e.status || e.kind} ${e.detail}`); throw friendly(e, cfg, cfg.model); }
     usedModel = cfg.fallback;

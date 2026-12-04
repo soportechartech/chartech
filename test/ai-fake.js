@@ -53,6 +53,14 @@ export async function startFakeAi() {
           const msgs = body.messages; const last = msgs[msgs.length - 1];
           // Modelos que "escriben" las herramientas como texto en vez de usar la API (caso real con modelos de OpenRouter)
           const lastTxt = JSON.stringify(last.content);
+          // Modelos lentos: "todo-lento" nunca responde a tiempo; "paso-lento" consulta una herramienta y después se cuelga
+          if (/todo-lento|paso-lento/.test(JSON.stringify(msgs))) {
+            const reply = (content, extra = {}, delay = 0) => setTimeout(() => { if (!res.writableEnded && !res.destroyed) send(res, 200, { model: body.model, choices: [{ message: { role: 'assistant', content, ...extra }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } }); }, delay);
+            if (/todo-lento/.test(JSON.stringify(msgs))) return reply('tarde', {}, 30000);
+            if (!body.tools) return reply(/DATOS DEL SISTEMA/.test(lastTxt) ? 'Respuesta final a tiempo con los datos.' : 'sin datos');
+            if (last.role === 'user') return reply(null, { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'resumen_taller', arguments: '{}' } }] });
+            return reply('tarde', {}, 30000);
+          }
           if (/texto-roto|texto-valido/.test(JSON.stringify(msgs))) {
             const reply = (content) => send(res, 200, { model: body.model, choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } });
             if (!body.tools) return reply(/DATOS DEL SISTEMA/.test(lastTxt) ? 'Respuesta final con datos del taller.' : '1. Promociones por WhatsApp\n2. Reseñas en Google');

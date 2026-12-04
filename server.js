@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UPLOADS_DIR, DATA_DIR, q } from './src/db.js';
-import { authMiddleware } from './src/auth.js';
+import { authMiddleware, cleanIdleSessions } from './src/auth.js';
 import api from './src/api/index.js';
 import publicPages from './src/public.js';
 import publicDevices from './src/public-devices.js';
@@ -28,6 +28,9 @@ app.use((req, res, next) => {
   if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   next();
 });
+// Sesiones vencidas o sin uso: se borran al iniciar y cada hora
+try { cleanIdleSessions(); } catch (e) { console.error('[sesiones]', e.message); }
+setInterval(() => { try { cleanIdleSessions(); } catch { /* reintenta en la próxima */ } }, 3600000).unref();
 app.use(authMiddleware);
 // Fotos: con sesión iniciada se ven todas; sin sesión solo las fotos públicas de órdenes y las de equipos en venta.
 // (Antes cualquiera con el nombre del archivo podía ver también las fotos internas.)

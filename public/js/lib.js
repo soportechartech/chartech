@@ -20,11 +20,32 @@ export const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.se
 export const initials = (n) => String(n || '?').split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
 export const device = (o) => [o.brand, o.model].filter(Boolean).join(' ') || 'Equipo';
 
+// ---------- Actividad del usuario (para el cierre de sesión por inactividad) ----------
+// Se guarda en localStorage para que varias pestañas abiertas cuenten como una sola sesión.
+const ACT_KEY = 'ct_last_activity';
+let lastAct = 0; // abrir o recargar la página cuenta como actividad (se marca abajo)
+export const lastActivity = () => Math.max(lastAct, Number(localStorage.getItem(ACT_KEY)) || 0);
+export function markActivity(force) {
+  const now = Date.now();
+  if (force !== true && now - lastAct < 5000) return;
+  lastAct = now; try { localStorage.setItem(ACT_KEY, String(now)); } catch { /* modo privado */ }
+}
+['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'].forEach((ev) => addEventListener(ev, markActivity, { capture: true, passive: true }));
+markActivity();
+
 // ---------- API ----------
-export async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch('/api' + path, { method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+// background: consultas automáticas (notificaciones) que no cuentan como actividad para el servidor.
+export async function api(path, { method = 'GET', body, background = false, signal } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (background) headers['X-CT-Background'] = '1';
+  const res = await fetch('/api' + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, credentials: 'same-origin', signal });
   let data = null; try { data = await res.json(); } catch { /* sin cuerpo */ }
-  if (res.status === 401 && !path.startsWith('/auth/')) { location.hash = '#/login'; throw new Error('Sesión expirada'); }
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    const msg = data?.error || 'Sesión expirada. Volvé a ingresar.';
+    dispatchEvent(new CustomEvent('ct:session-ended', { detail: msg }));
+    throw new Error(msg);
+  }
   if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
   return data;
 }

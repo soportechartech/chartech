@@ -2,7 +2,9 @@
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, money, copyText, resizeImage, openWhatsApp, loading, badge } from './lib.js';
 
 const KEY = 'ct_ai_chat_v1';
-let chat = []; let busy = false; let ctxOrder = null; let image = null;
+let chat = []; let busy = false; let ctxOrder = null; let image = null; let ctrl = null; let convo = 0;
+// El servidor corta la consulta a los 85 s; este es un margen por si se pierde la conexión (celular bloqueado, wifi, túnel)
+const CLIENT_TIMEOUT_MS = 120000;
 try { chat = JSON.parse(sessionStorage.getItem(KEY) || '[]'); } catch { chat = []; }
 const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(chat.slice(-40))); } catch { /* sin espacio */ } };
 
@@ -81,10 +83,11 @@ function panel() {
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
   $('#ai-send', p).onclick = () => send();
   $('#ai-x', p).onclick = closeAssistant;
-  $('#ai-new', p).onclick = () => { chat = []; save(); image = null; draw(); };
+  $('#ai-new', p).onclick = () => { convo++; ctrl?.abort('stop'); chat = []; save(); image = null; draw(); };
   $('#ai-img', p).onchange = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { image = await resizeImage(f, 1600); drawImg(); } catch { toast('No se pudo leer la imagen', 'err'); } };
   p.addEventListener('click', (e) => {
     const a = e.target.closest('[data-nav-ai]'); if (a && matchMedia('(max-width: 900px)').matches) closeAssistant();
+    if (e.target.closest('[data-ai-stop]')) { ctrl?.abort('stop'); return; }
     const sug = e.target.closest('[data-sug]'); if (sug) send(sug.dataset.sug);
     const cp = e.target.closest('[data-copy]'); if (cp) copyText(chat[Number(cp.dataset.copy)]?.text || '');
     const wa = e.target.closest('[data-wa]'); if (wa) { const [mi, ai] = wa.dataset.wa.split(':').map(Number); const act = chat[mi]?.actions?.[ai]; if (act) openWhatsApp(async () => act.url); }
@@ -113,7 +116,7 @@ function draw() {
       : `<div class="ai-msg a${m.error ? ' err' : ''}"><div class="bub">${m.error ? `${icon('alert', 16)} ${esc(m.text)}` : md(m.text)}
           ${m.actions?.length ? `<div class="ai-acts">${m.actions.map((a, j) => `<button class="btn wa sm" data-wa="${i}:${j}">${icon('wa', 15)} ${esc(a.label)}</button>`).join('')}</div>` : ''}
           <div class="ai-meta">${m.tools?.length ? `<span>${icon('db', 12)} Consultó: ${esc(m.tools.map((t) => TOOL_NAMES[t] || t).join(', '))}</span>` : '<span></span>'}${m.error ? '' : `<button class="btn ghost sm" data-copy="${i}">${icon('copy', 13)} Copiar</button>`}</div></div></div>`).join('')
-      + (busy ? `<div class="ai-msg a"><div class="bub ai-typing"><span></span><span></span><span></span> Pensando…</div></div>` : '');
+      + (busy ? `<div class="ai-msg a"><div class="bub ai-typing"><span></span><span></span><span></span> Pensando… <button class="btn ghost sm" data-ai-stop>Detener</button></div></div>` : '');
   }
   body.scrollTop = body.scrollHeight;
   const b = $('#ai-send'); if (b) b.disabled = busy;
@@ -126,17 +129,24 @@ async function send(text) {
   chat.push({ role: 'user', text: t, img: !!image });
   const img = image; image = null; drawImg();
   busy = true; draw(); save();
+  ctrl = new AbortController();
+  const c = ctrl; const my = convo;
+  const timer = setTimeout(() => c.abort('timeout'), CLIENT_TIMEOUT_MS);
   try {
-    const r = await api.post('/ai/chat', { messages: chat.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })), order_id: ctxOrder?.id, image: img || undefined });
-    chat.push({ role: 'assistant', text: r.reply, tools: r.tools, actions: r.actions });
+    const r = await api('/ai/chat', { method: 'POST', signal: c.signal, body: { messages: chat.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })), order_id: ctxOrder?.id, image: img || undefined } });
+    if (my === convo) chat.push({ role: 'assistant', text: r.reply, tools: r.tools, actions: r.actions });
   } catch (e) {
-    chat.push({ role: 'assistant', text: e.message, error: true });
-  } finally { busy = false; save(); draw(); }
+    if (my !== convo) return; // se empezó una conversación nueva
+    const text = !c.signal.aborted ? (e.message === 'Failed to fetch' || /network|load failed/i.test(e.message) ? 'Se cortó la conexión con CharTech. Revisá internet y probá de nuevo.' : e.message)
+      : c.signal.reason === 'stop' ? 'Consulta detenida.'
+        : 'La IA no respondió a tiempo. Probá de nuevo, con una pregunta más concreta, o elegí un modelo más rápido en Configuración → Inteligencia artificial.';
+    chat.push({ role: 'assistant', text, error: true });
+  } finally { clearTimeout(timer); if (ctrl === c) ctrl = null; busy = false; save(); draw(); }
 }
 export function openAssistant({ prompt, order, fresh = false } = {}) {
   if (!aiOn()) { toast(state.user?.role === 'admin' ? 'Primero configurá la IA en Configuración → Inteligencia artificial' : 'El asistente de IA no está habilitado para tu usuario', 'err'); return; }
   const p = panel();
-  if (fresh) chat = [];
+  if (fresh) { convo++; ctrl?.abort('stop'); chat = []; }
   if (order !== undefined) ctxOrder = order ? { id: order.id, code: order.code } : null;
   p.classList.add('open'); document.body.classList.add('ai-open');
   drawCtx(); drawImg(); draw();

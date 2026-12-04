@@ -137,6 +137,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_device_res_active ON device_reservations(de
       }
     },
   },
+  {
+    version: 7,
+    name: 'Cierre de sesión por inactividad (3 h sin uso)',
+    up(db, h) {
+      h.addColumn('sessions', 'last_seen', 'TEXT');
+    },
+  },
 ];
 
 const pad = (n) => String(n).padStart(2, '0');

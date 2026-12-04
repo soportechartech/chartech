@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { q } from '../db.js';
 import { h, bad, getSettings } from '../util.js';
 import { aiConfig, aiAllowed, aiReady } from '../ai/llm.js';
-import { createSession, destroySession, hashPw, checkPw, permsOf, requireAuth, loginGuard, loginFailed, loginOk, ROLES } from '../auth.js';
+import { createSession, destroySession, hashPw, checkPw, permsOf, requireAuth, loginGuard, loginFailed, loginOk, ROLES, IDLE_MINUTES } from '../auth.js';
 
 const r = Router();
 const PUBLIC_SETTINGS = ['business_name', 'business_tagline', 'phone', 'whatsapp', 'email', 'address', 'instagram', 'hours', 'public_url', 'wa_country',
@@ -54,7 +54,7 @@ r.get('/me', requireAuth, h((req) => {
   const all = getSettings();
   const settings = Object.fromEntries(PUBLIC_SETTINGS.map((k) => [k, all[k]]));
   return {
-    user: { ...req.user, role_name: ROLES[req.user.role] }, perms: permsOf(req.user), settings,
+    user: { ...req.user, role_name: ROLES[req.user.role] }, perms: permsOf(req.user), settings, session_idle_minutes: IDLE_MINUTES,
     statuses: q.all('SELECT id,name,color,sort,kind FROM statuses ORDER BY sort'),
     users: q.all('SELECT id,name,role FROM users WHERE active=1 ORDER BY name'),
     ai: (() => { const c = aiConfig(); return { ready: aiReady(c), allowed: aiAllowed(req.user, c), provider: c.provider, provider_label: c.providerLabel, vision: c.vision }; })(),

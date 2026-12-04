@@ -18,21 +18,38 @@ export function parseCookies(req) {
   (req.headers.cookie || '').split(';').forEach((c) => { const i = c.indexOf('='); if (i > 0) o[c.slice(0, i).trim()] = decodeURIComponent(c.slice(i + 1).trim()); });
   return o;
 }
+// Cierre de sesión por inactividad: si pasan SESSION_IDLE_MINUTES (3 h por defecto) sin usar el sistema, hay que volver a ingresar.
+// Las consultas automáticas de la pantalla (encabezado X-CT-Background) no cuentan como uso.
+export const IDLE_MINUTES = Math.max(5, Number(process.env.SESSION_IDLE_MINUTES) || 180);
+const idleText = () => (IDLE_MINUTES % 60 === 0 ? `${IDLE_MINUTES / 60} h` : `${IDLE_MINUTES} min`);
 export function authMiddleware(req, res, next) {
   const t = parseCookies(req).ct_session;
   if (t) {
-    const u = q.get(`SELECT u.id,u.name,u.username,u.role FROM sessions s JOIN users u ON u.id=s.user_id
-      WHERE s.token=? AND s.expires_at>datetime('now','localtime') AND u.active=1`, hashTok(t));
-    if (u) req.user = { ...u };
+    const tok = hashTok(t);
+    const s = q.get(`SELECT u.id,u.name,u.username,u.role, s.last_seen,
+        (julianday(datetime('now','localtime')) - julianday(COALESCE(s.last_seen, datetime('now','localtime')))) * 1440 AS idle
+      FROM sessions s JOIN users u ON u.id=s.user_id
+      WHERE s.token=? AND s.expires_at>datetime('now','localtime') AND u.active=1`, tok);
+    if (s && s.idle > IDLE_MINUTES) {
+      q.run('DELETE FROM sessions WHERE token=?', tok);
+      req.sessionIdle = true;
+    } else if (s) {
+      // Se actualiza como mucho una vez por minuto para no escribir en la base en cada pedido
+      if (s.last_seen == null || (s.idle > 1 && req.get('x-ct-background') !== '1')) q.run("UPDATE sessions SET last_seen=datetime('now','localtime') WHERE token=?", tok);
+      req.user = { id: s.id, name: s.name, username: s.username, role: s.role };
+    }
   }
   next();
 }
-export const requireAuth = (req, res, next) => (req.user ? next() : next(new HttpError(401, 'Sesión expirada. Volvé a ingresar.')));
+export const requireAuth = (req, res, next) => (req.user ? next()
+  : next(new HttpError(401, req.sessionIdle ? `Se cerró la sesión por inactividad (${idleText()} sin uso). Volvé a ingresar.` : 'Sesión expirada. Volvé a ingresar.')));
+export const cleanIdleSessions = () => q.run(`DELETE FROM sessions WHERE expires_at < datetime('now','localtime')
+  OR (last_seen IS NOT NULL AND (julianday(datetime('now','localtime')) - julianday(last_seen)) * 1440 > ?)`, IDLE_MINUTES);
 export const perm = (p) => (req, res, next) => (can(req.user, p) ? next() : next(new HttpError(403, 'No tenés permiso para esta acción')));
 
 export function createSession(req, res, userId) {
   const t = crypto.randomBytes(32).toString('hex');
-  q.run(`INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,datetime('now','localtime','+30 days'))`, hashTok(t), userId);
+  q.run(`INSERT INTO sessions(token,user_id,expires_at,last_seen) VALUES(?,?,datetime('now','localtime','+30 days'),datetime('now','localtime'))`, hashTok(t), userId);
   res.setHeader('Set-Cookie', `ct_session=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}${req.secure ? '; Secure' : ''}`);
 }
 export function destroySession(req, res) {

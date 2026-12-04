@@ -1,6 +1,8 @@
 # Cambios
 
 ## 1.2.1 — diciembre 2026
+- **Arreglo del chat de IA que quedaba “pensando” y no respondía nunca:** la consulta completa ahora tiene un tope de 85 segundos (antes cada paso podía esperar 90 s más reintentos y respaldo, varios minutos en total). Si el modelo se cuelga después de consultar datos, responde con lo que ya consultó; si no responde nada, avisa que tardó demasiado. Se agregó el botón **Detener** mientras piensa y un aviso si se corta la conexión.
+- **Cierre de sesión por inactividad:** después de **3 horas sin usar el sistema** hay que volver a ingresar (en la PC y en el celular). Lo controla el servidor y también la pantalla, que se cierra sola y muestra el motivo. Las actualizaciones automáticas (notificaciones) no cuentan como uso. Se puede cambiar con `SESSION_IDLE_MINUTES` en config.env.
 - **Arreglo de las listas de marca y modelo que quedaban abiertas en el celular** (órdenes, equipos en venta, repuestos y buscadores de cliente): una búsqueda que terminaba tarde volvía a abrir la lista después de elegir. Ahora se descartan las búsquedas viejas, la lista solo aparece si el campo sigue activo y tocar afuera la cierra.
 - **Arreglo del asistente de IA que respondía con `<tool_call>…`** (modelos de OpenRouter): se piden a OpenRouter solo servidores que soportan herramientas, las llamadas escritas como texto se recuperan o se descartan, se evita consultar todas las herramientas juntas (máximo 4 por paso y 8 por consulta) y la respuesta final siempre es texto limpio. Si el modelo no admite herramientas, responde igual sin consultar datos.
 - **Inicio de sesión:** además del límite por IP, ahora hay un límite por usuario (10 intentos → 15 minutos) que no se puede saltear falseando la IP detrás de Tailscale Funnel o Cloudflare.

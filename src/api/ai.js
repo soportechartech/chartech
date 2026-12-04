@@ -14,6 +14,10 @@ const r = Router();
 const MAX_STEPS = 5;
 const MAX_CALLS_PER_STEP = 4; // modelos débiles a veces piden TODAS las herramientas juntas
 const MAX_CALLS_TOTAL = 8;
+// Tiempo máximo de una consulta del chat (todas las llamadas a la IA juntas). Antes no había tope total:
+// con modelos lentos o servidores saturados cada paso podía esperar 90 s y el chat quedaba "pensando" varios minutos.
+const CHAT_TIMEOUT_MS = Number(process.env.AI_CHAT_TIMEOUT_MS) || 85000;
+const FINAL_RESERVE_MS = Math.min(30000, Math.round(CHAT_TIMEOUT_MS * 0.35)); // tiempo guardado para redactar la respuesta final
 const MAX_TOOL_JSON = 24000; // resultados de herramientas más chicos = respuestas más rápidas y menos fallas
 
 const requireAi = (req, res, next) => {
@@ -84,6 +88,7 @@ r.post('/chat', requireAi, h(async (req) => {
   const used = []; const consulted = []; const cache = new Map();
   const original = messages.map((m) => ({ ...m }));
   let fallbackModel = null;
+  const end = Date.now() + CHAT_TIMEOUT_MS;
   const done = (reply) => ({ reply, actions: ctx.actions, tools: [...new Set(used)], ...(fallbackModel ? { fallback_model: fallbackModel } : {}) });
 
   // Respuesta final SIN herramientas: los datos consultados van como texto dentro del último mensaje.
@@ -95,16 +100,20 @@ r.post('/chat', requireAi, h(async (req) => {
       ? `DATOS DEL SISTEMA YA CONSULTADOS (usalos para responder; no pidas más):\n${consulted.map((c) => `- ${c.name} ${JSON.stringify(c.args)}: ${c.json}`).join('\n')}\n\n`
       : '';
     lastMsg.text = `${data}CONSULTA DEL USUARIO:\n${lastMsg.text}\n\n(Respondé ahora directamente en texto para el usuario. No uses etiquetas ni llamadas a herramientas.)`;
-    const res = await ai({ system, messages: msgs, tools: [], feature: 'chat', user: req.user, cfg });
+    const res = await ai({ system, messages: msgs, tools: [], feature: 'chat', user: req.user, cfg, deadline: end });
     if (res.fallbackUsed) fallbackModel = res.model;
     return extractTextCalls(res.text, []).text;
   };
   const sayEmpty = (finish) => (finish === 'safety' ? 'La IA no respondió esa consulta por sus filtros de seguridad. Probá reformularla.' : 'No obtuve respuesta. Probá de nuevo o reformulá la pregunta.');
 
   for (let step = 0; step < MAX_STEPS; step++) {
+    // Si ya hay datos consultados, se deja tiempo para la respuesta final; si no, este paso puede usar todo el tiempo
+    const deadline = consulted.length ? end - FINAL_RESERVE_MS : end;
+    if (deadline - Date.now() < 5000) break;
     let res;
-    try { res = await ai({ system, messages, tools: decls, feature: 'chat', user: req.user, cfg }); }
+    try { res = await ai({ system, messages, tools: decls, feature: 'chat', user: req.user, cfg, deadline }); }
     catch (e) {
+      if (e.timeout && consulted.length) break; // tardó: se responde con lo que ya se consultó
       // El modelo no tiene servidores con herramientas (OpenRouter: "No endpoints found that support tool use"): responde sin consultar datos
       if (step === 0 && /tool|function/i.test(e.message) && /(404|400|support|soporta)/i.test(e.message)) return done(await finalAnswer());
       throw e;

@@ -1,6 +1,6 @@
 import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
 import { openCamera, openCode } from './scan.js';
-import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading, dropdownGuard } from './lib.js';
+import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading, dropdownGuard, lastActivity, markActivity } from './lib.js';
 
 const ROUTES = [
   [/^\/$/, 'finance', 'dashboard'],
@@ -43,6 +43,28 @@ async function loadMe() {
   Object.assign(state, me);
 }
 
+// ---------- Cierre de sesión por inactividad ----------
+// El servidor cierra la sesión tras SESSION_IDLE_MINUTES sin uso (3 h por defecto). La pantalla también
+// lo controla para no quedar abierta mostrando datos en una PC o celular que nadie está usando.
+let loginNotice = '';
+function endSession(msg) {
+  if (!state.user) return;
+  state.user = null; loginNotice = msg || '';
+  closeAssistant(); sessionStorage.removeItem('ct_ai_chat_v1');
+  $$('.modal-bg, .pop').forEach((m) => m.remove());
+  if (location.hash !== '#/login') location.hash = '#/login'; else renderLogin();
+}
+addEventListener('ct:session-ended', (e) => endSession(e.detail));
+function checkIdle() {
+  const mins = Number(state.session_idle_minutes) || 0;
+  if (!state.user || !mins || Date.now() - lastActivity() < mins * 60000) return;
+  api.post('/auth/logout').catch(() => {});
+  endSession(`Se cerró la sesión por inactividad (${mins >= 60 && mins % 60 === 0 ? `${mins / 60} h` : `${mins} min`} sin uso). Volvé a ingresar.`);
+}
+setInterval(checkIdle, 30000);
+addEventListener('visibilitychange', () => { if (!document.hidden) checkIdle(); });
+addEventListener('pageshow', checkIdle);
+
 // ---------- Login / primer inicio ----------
 async function renderLogin() {
   const st = await api.get('/auth/status').catch(() => ({ setup: false }));
@@ -55,7 +77,7 @@ async function renderLogin() {
       <div class="row" style="justify-content:space-between;margin-bottom:28px"><img src="/img/logo-violeta.png" style="height:44px" class="logo-light"><button class="btn ghost icon" data-theme-ic></button></div>
       <h1>${st.setup ? 'Configuración inicial' : 'Ingresar'}</h1>
       <p>${st.setup ? 'Creá la cuenta de administrador para empezar a usar el sistema.' : 'Ingresá con tu usuario y contraseña.'}</p>
-      <div id="lerr"></div>
+      <div id="lerr">${loginNotice ? `<div class="notice">${icon('alert')}<div>${esc(loginNotice)}</div></div>` : ''}</div>
       <form class="fg" id="lform">
         ${st.setup ? '<label class="f">Tu nombre<input name="name" required placeholder="Ej: Carlos"></label>' : ''}
         <label class="f">Usuario<input name="username" required autocomplete="username" placeholder="usuario"></label>
@@ -68,6 +90,7 @@ async function renderLogin() {
     const b = e.target.querySelector('button'); b.disabled = true;
     try {
       await api.post(st.setup ? '/auth/setup' : '/auth/login', formData(e.target));
+      loginNotice = ''; markActivity(true);
       await loadMe(); location.hash = '#/'; renderShell(); route();
     } catch (err) { $('#lerr').innerHTML = `<div class="err-box">${esc(err.message)}</div>`; } finally { b.disabled = false; }
   };
@@ -149,7 +172,8 @@ function setupSearch() {
 async function setupBell() {
   const bell = $('#bell');
   const refresh = async () => {
-    const n = await api.get('/notifications').catch(() => null);
+    // Si nadie tocó la pantalla en el último minuto, esta consulta automática no mantiene viva la sesión
+    const n = await api('/notifications', { background: Date.now() - lastActivity() > 70000 }).catch(() => null);
     if (!n) return;
     bell.querySelector('.dot')?.remove();
     if (n.unread) bell.insertAdjacentHTML('beforeend', `<span class="dot">${n.unread}</span>`);
@@ -199,6 +223,6 @@ export const reload = () => route();
 
 window.addEventListener('hashchange', route);
 (async () => {
-  try { await loadMe(); renderShell(); } catch { state.user = null; }
+  try { await loadMe(); renderShell(); } catch (e) { state.user = null; if (/inactividad/i.test(e.message)) loginNotice = e.message; }
   route();
 })();
