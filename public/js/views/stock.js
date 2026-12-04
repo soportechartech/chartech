@@ -2,6 +2,7 @@ import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, qs, to
 import { productSearch } from './widgets.js';
 import { openCamera, findProduct, camButton, onPageScan } from '../scan.js';
 import { aiOn, openAssistant } from '../ai.js';
+import { compatPicker, quickChips } from '../device-picker.js';
 
 const stockBadge = (p) => `<span class="badge ${p.stock <= 0 ? 'danger' : p.stock <= p.min_stock ? 'warn' : 'ok'}">${p.stock}</span>`;
 const MOV = { inicial: 'Stock inicial', ajuste: 'Ajuste', compra: 'Compra', venta: 'Venta', uso_reparacion: 'Usado en reparación', devolucion: 'Devolución' };
@@ -41,12 +42,13 @@ async function products(el, kind, query) {
   };
   const form = (p = { kind, min_stock: 1 }) => {
     modal({ title: p.id ? 'Editar producto' : `Nuevo ${kind}`, size: 'wide', body: `<form class="fg c3" id="pf">
-      <label class="f span2">Nombre<input name="name" value="${esc(p.name || '')}" placeholder="${kind === 'repuesto' ? 'Ej: Módulo Samsung A32 OLED' : 'Ej: Vidrio templado 9D iPhone 13'}"></label>
+      <label class="f span2">Nombre<input name="name" value="${esc(p.name || '')}" placeholder="${kind === 'repuesto' ? 'Ej: Módulo Samsung A32 OLED' : 'Ej: Vidrio templado 9D Samsung A15'}"></label>
       <label class="f">Código / SKU<input name="sku" value="${esc(p.sku || '')}"></label>
       <label class="f">Código de barras de fábrica<div class="row" style="gap:6px"><input name="barcode" data-scan value="${esc(p.barcode || '')}" placeholder="Escaneá o escribí (opcional)" style="flex:1">${camButton('bcam')}</div><small>${p.code ? `Código interno: <b>${esc(p.code)}</b> · <a href="/api/barcode.svg?text=${encodeURIComponent(p.barcode || p.code)}" target="_blank">ver código</a>` : 'El código interno CTP se asigna al guardar'}</small></label>
       <label class="f">Categoría<input name="category" list="dlc" value="${esc(p.category || '')}"><datalist id="dlc">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
-      <label class="f">Marca<input name="brand" value="${esc(p.brand || '')}"></label>
-      <label class="f">Compatible con<input name="compatible" value="${esc(p.compatible || '')}" placeholder="A32, A325…"></label>
+      <label class="f">Marca<input name="brand" list="dlb" value="${esc(p.brand || '')}" placeholder="Samsung, Motorola…"><datalist id="dlb"></datalist></label>
+      <div class="f spanall"><span>Compatible con <small class="muted">(elegí uno o varios modelos; se usa para encontrarlo al reparar)</small></span><input name="compatible" value="${esc(p.compatible || '')}"></div>
+      <div class="spanall"><div class="small muted">Categoría</div><div id="q-cat"></div>${(state.settings.variants || []).length ? `<div class="small muted mt-s">Calidad (se agrega al nombre)</div><div id="q-var"></div>` : ''}</div>
       <label class="f">Costo<input name="cost" data-num value="${p.cost ?? ''}" inputmode="decimal"></label>
       <label class="f">Precio de venta<input name="price" data-num value="${p.price ?? ''}" inputmode="decimal"></label>
       <label class="f">o margen %<input id="mg" data-num placeholder="Ej: 60" inputmode="decimal"></label>
@@ -55,7 +57,36 @@ async function products(el, kind, query) {
       <label class="f">Ubicación<input name="location" value="${esc(p.location || '')}" placeholder="Cajón 3"></label>
       ${suppliers.length ? `<label class="f">Proveedor<select name="supplier_id">${opts(suppliers.map((s) => [s.id, s.name]), p.supplier_id, { empty: '—' })}</select></label>` : ''}
       <input type="hidden" name="kind" value="${esc(p.kind || kind)}"></form>`,
-    onMount: (m) => { $('#bcam', m).onclick = () => openCamera((c) => { $('[name=barcode]', m).value = c; }, { title: 'Escanear código de fábrica' }); $('#mg', m).oninput = () => { const c = num($('[name=cost]', m).value); if (c) $('[name=price]', m).value = Math.round(c * (1 + num($('#mg', m).value) / 100)); }; },
+    onMount: (m) => {
+      // Lista de marcas, modelos compatibles y chips de categoría / calidad para cargar rápido
+      const nameIn = $('[name=name]', m); const brandIn = $('[name=brand]', m); const catIn = $('[name=category]', m);
+      api.get('/catalog/device-brands').then((bs) => { $('#dlb', m).innerHTML = bs.map((b) => `<option value="${esc(b.brand)}">`).join(''); }).catch(() => {});
+      quickChips($('#q-cat', m), cats, catIn, { mode: 'set' });
+      const qualities = state.settings.variants || [];
+      const suggestName = () => {
+        if (nameIn.dataset.touched) return;
+        const first = $('[name=compatible]', m).value.split(',')[0]?.trim() || '';
+        const q = qualities.find((v) => (nameIn.dataset.q || '') === v) || '';
+        nameIn.value = [catIn.value.replace(/s\s*\/.*$|s$/i, '').trim(), first, q].filter(Boolean).join(' ');
+      };
+      if (!p.id) { nameIn.addEventListener('input', () => { nameIn.dataset.touched = nameIn.value ? '1' : ''; }); catIn.addEventListener('change', suggestName); }
+      compatPicker($('[name=compatible]', m), { onAdd: (txt, d) => { if (d && !brandIn.value.trim()) brandIn.value = d.brand; setTimeout(() => { if (!p.id) suggestName(); }, 0); } });
+      if ($('#q-var', m)) {
+        const drawQ = () => {
+          const words = nameIn.value.split(/\s+/);
+          $('#q-var', m).innerHTML = qualities.map((v) => `<button type="button" class="chip ${words.some((w) => w.toLowerCase() === v.toLowerCase()) ? 'on' : ''}" data-q="${esc(v)}">${esc(v)}</button>`).join('');
+          $$('[data-q]', m).forEach((b) => b.onclick = () => {
+            const v = b.dataset.q; let w = nameIn.value.split(/\s+/).filter(Boolean);
+            const on = w.some((x) => x.toLowerCase() === v.toLowerCase());
+            w = w.filter((x) => !qualities.some((qq) => qq.toLowerCase() === x.toLowerCase()));
+            if (!on) w.push(v);
+            nameIn.value = w.join(' '); nameIn.dataset.q = on ? '' : v; drawQ();
+          });
+        };
+        $('#q-var', m).classList.add('row', 'wrap', 'quick-chips');
+        nameIn.addEventListener('input', drawQ); drawQ();
+      }
+      $('#bcam', m).onclick = () => openCamera((c) => { $('[name=barcode]', m).value = c; }, { title: 'Escanear código de fábrica' }); $('#mg', m).oninput = () => { const c = num($('[name=cost]', m).value); if (c) $('[name=price]', m).value = Math.round(c * (1 + num($('#mg', m).value) / 100)); }; },
     actions: [...(p.id ? [{ label: icon('trash'), cls: 'ghost danger', onClick: async () => { if (!await confirmBox('¿Dar de baja este producto?', { ok: 'Dar de baja', danger: true })) return false; await api.del(`/products/${p.id}`); load(); } }] : []), { label: 'Cancelar' },
       { label: 'Guardar', cls: 'primary', onClick: async (m) => { const d = formData($('#pf', m)); if (p.id) await api.put(`/products/${p.id}`, d); else await api.post('/products', d); toast('Producto guardado'); load(); } }] });
   };
@@ -108,7 +139,7 @@ export async function sales(el) {
   };
   const drawCus = () => {
     const box = $('#cus');
-    if (!customer) { customerPicker(box, (c) => { if (c._new) return toast('Creá el cliente desde Clientes o en una orden', 'err'); customer = c; drawCus(); }, { allowNew: false }); box.insertAdjacentHTML('afterbegin', '<div class="small muted" style="margin-bottom:6px">Cliente (opcional)</div>'); return; }
+    if (!customer) { customerPicker(box, (c) => { customer = c; drawCus(); }); box.insertAdjacentHTML('afterbegin', '<div class="small muted" style="margin-bottom:6px">Cliente (opcional)</div>'); return; }
     box.innerHTML = `<div class="row"><span class="avatar" style="width:28px;height:28px;font-size:11px">${esc(customer.name[0])}</span><b class="grow">${esc(customer.name)}</b><button class="btn sm ghost icon" id="cx">${icon('x', 14)}</button></div>`;
     $('#cx').onclick = () => { customer = null; drawCus(); };
   };

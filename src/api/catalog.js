@@ -4,6 +4,8 @@ import { q, tx } from '../db.js';
 import { h, bad, num, str, cleanEmail, getSettings } from '../util.js';
 import { calcPrice } from '../pricing.js';
 import { perm, can } from '../auth.js';
+import { searchDevices, deviceBrands, useDevice, lookupImei } from '../device-catalog.js';
+import { QUICK, TYPES } from '../data/catalogo-equipos.js';
 
 export const customers = Router();
 customers.use(perm('customers'));
@@ -212,4 +214,58 @@ catalog.get('/quote', perm('prices.view'), h((req) => {
   return q.all(`${PRICE_SELECT} WHERE p.model_id=? OR (p.model_id IS NULL AND NOT EXISTS (SELECT 1 FROM prices p2 WHERE p2.model_id=? AND p2.service_id=p.service_id))
     ORDER BY s.name, p.price`, mid, mid);
 }));
-catalog.get('/brands', perm('orders'), h(() => q.all('SELECT DISTINCT brand FROM models ORDER BY brand').map((r) => r.brand)));
+catalog.get('/brands', h((req) => [...new Set([...deviceBrands(req.query.type || 'celular').map((r) => r.brand), ...q.all('SELECT DISTINCT brand FROM models ORDER BY brand').map((r) => r.brand)])]));
+
+// ---------- Catálogo de equipos (marcas y modelos para elegir de una lista) ----------
+const DEVICE_TYPES = TYPES.map(([id]) => id);
+const cleanType = (t) => (DEVICE_TYPES.includes(t) ? t : 'celular');
+catalog.get('/devices', h((req) => searchDevices({ text: req.query.q, type: req.query.type, brand: req.query.brand, limit: req.query.limit,
+  includeHidden: !!req.query.hidden && can(req.user, 'settings') })));
+catalog.get('/device-brands', h((req) => deviceBrands(req.query.type)));
+catalog.get('/device-quick', h(() => {
+  const s = getSettings();
+  // Cada lista se puede personalizar desde Configuración (si está vacía se usa la de fábrica)
+  const pick = (k, d) => (Array.isArray(s[k]) && s[k].length ? s[k] : d);
+  return {
+    types: TYPES, colors: pick('quick_colors', QUICK.colors), storage: QUICK.storage, ram: QUICK.ram,
+    accessories: Object.fromEntries(Object.entries(QUICK.accessories).map(([t, l]) => [t, pick(`quick_accessories_${t}`, l)])),
+    problems: Object.fromEntries(Object.entries(QUICK.problems).map(([t, l]) => [t, pick(`quick_problems_${t}`, l)])),
+    part_categories: QUICK.part_categories, accessory_categories: QUICK.accessory_categories, part_quality: QUICK.part_quality,
+  };
+}));
+catalog.get('/imei/:imei', h((req) => lookupImei(req.params.imei) || {}));
+// Agregar un modelo que no está en la lista (desde cualquier pantalla de carga)
+catalog.post('/devices', h((req) => {
+  const b = req.body || {};
+  const brand = str(b.brand); const model = str(b.model); const type = cleanType(b.type);
+  if (!brand || !model) throw bad('Completá marca y modelo');
+  q.run("INSERT OR IGNORE INTO device_catalog(type,brand,model,aliases,source) VALUES(?,?,?,?,'usuario')", type, brand, model, str(b.aliases) || null);
+  q.run('UPDATE device_catalog SET hidden=0 WHERE type=? AND brand=? AND model=?', type, brand, model);
+  return q.get('SELECT * FROM device_catalog WHERE type=? AND brand=? AND model=?', type, brand, model);
+}));
+catalog.post('/devices/use', h((req) => { const b = req.body || {}; useDevice({ type: cleanType(b.type), brand: b.brand, model: b.model }); return { ok: true }; }));
+catalog.put('/devices/:id', perm('settings'), h((req) => {
+  const b = req.body || {};
+  const cur = q.get('SELECT * FROM device_catalog WHERE id=?', req.params.id);
+  if (!cur) throw bad('Modelo inexistente');
+  const brand = str(b.brand) || cur.brand; const model = str(b.model) || cur.model;
+  if (q.get('SELECT 1 FROM device_catalog WHERE type=? AND brand=? AND model=? AND id<>?', cleanType(b.type || cur.type), brand, model, cur.id)) throw bad('Ya existe ese modelo');
+  const type = cleanType(b.type || cur.type);
+  if (cur.source === 'base' && (type !== cur.type || brand !== cur.brand || model !== cur.model)) {
+    // Renombrar uno de fábrica: se oculta el original (si no, volvería con la próxima actualización) y queda una copia propia
+    q.run('UPDATE device_catalog SET hidden=1 WHERE id=?', cur.id);
+    const r = q.run("INSERT INTO device_catalog(type,brand,model,aliases,source,uses,brand_rank) VALUES(?,?,?,?,'usuario',?,?)", type, brand, model,
+      b.aliases !== undefined ? str(b.aliases) || null : cur.aliases, cur.uses || 0, cur.brand_rank ?? 99);
+    return q.get('SELECT * FROM device_catalog WHERE id=?', r.lastInsertRowid);
+  }
+  q.run('UPDATE device_catalog SET type=?, brand=?, model=?, aliases=?, hidden=? WHERE id=?', type, brand, model,
+    b.aliases !== undefined ? str(b.aliases) || null : cur.aliases, b.hidden !== undefined ? (b.hidden ? 1 : 0) : cur.hidden, cur.id);
+  return q.get('SELECT * FROM device_catalog WHERE id=?', cur.id);
+}));
+catalog.delete('/devices/:id', perm('settings'), h((req) => {
+  // Los de fábrica se ocultan (si se borraran volverían en la próxima actualización); los propios se borran
+  const cur = q.get('SELECT * FROM device_catalog WHERE id=?', req.params.id);
+  if (!cur) throw bad('Modelo inexistente');
+  if (cur.source === 'base') q.run('UPDATE device_catalog SET hidden=1 WHERE id=?', cur.id); else q.run('DELETE FROM device_catalog WHERE id=?', cur.id);
+  return { ok: true };
+}));

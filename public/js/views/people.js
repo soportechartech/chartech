@@ -1,4 +1,5 @@
 import { state, can, api, $, $$, esc, icon, money, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, openWhatsApp, waUrl, initials, customerPicker } from '../lib.js';
+import { attachDeviceSearch } from '../device-picker.js';
 
 export function customerForm(c = {}, after) {
   modal({ title: c.id ? 'Editar cliente' : 'Nuevo cliente', body: `<form class="fg c2" id="cf">
@@ -103,7 +104,7 @@ export async function agenda(el, _, query) {
     const m = modal({ title: a.id ? 'Turno' : 'Nuevo turno', size: 'wide', body: `<form class="fg c2" id="apf">
       <div class="spanall"><div class="section-t">Cliente</div><div id="apc"></div></div>
       <label class="f">Fecha<input type="date" name="date" value="${esc(a.date || todayISO())}" required></label><label class="f">Hora<input type="time" name="time" value="${esc(a.time || '')}"></label>
-      <label class="f">Equipo<input name="device" value="${esc(a.device || '')}" placeholder="Ej: Samsung A32"></label><label class="f">Duración (min)<input name="duration" data-num value="${a.duration || 30}"></label>
+      <label class="f">Equipo<input name="device" value="${esc(a.device || '')}" placeholder="Escribí el modelo: A15, G24, Note 13…"></label><label class="f">Duración (min)<input name="duration" data-num value="${a.duration || 30}"></label>
       <label class="f spanall">Motivo<input name="reason" value="${esc(a.reason || '')}" placeholder="Ej: cambio de módulo"></label>
       ${a.id ? `<label class="f">Estado<select name="status">${opts(Object.entries(A_ST), a.status)}</select></label>` : ''}</form>`,
     actions: [
@@ -121,12 +122,13 @@ export async function agenda(el, _, query) {
       } }] });
     const drawC = () => {
       const box = $('#apc', m.el);
-      if (!cust) { customerPicker(box, (c) => { cust = c; drawC(); }); return; }
+      if (!cust) { customerPicker(box, (c) => { cust = c; drawC(); }, { inlineNew: true }); return; }
       if (cust._new) box.innerHTML = `<div class="fg c2"><label class="f">Nombre<input id="apn" value="${esc(cust.name)}"></label><label class="f">Teléfono<input id="app" value="${esc(cust.phone || '')}"></label></div>`;
       else { box.innerHTML = `<div class="row"><b class="grow">${esc(cust.name)}</b><span class="muted">${esc(cust.phone || '')}</span><button type="button" class="btn sm" id="apx">Cambiar</button></div>`; $('#apx', m.el).onclick = () => { cust = null; drawC(); }; }
     };
     if (a.id && !a.customer_id) cust = { _new: true, name: a.name, phone: a.phone };
     drawC();
+    attachDeviceSearch($('[name=device]', m.el));
   };
   $('#pw').onclick = () => { start = addDays(start, -7); load(); };
   $('#nw').onclick = () => { start = addDays(start, 7); load(); };

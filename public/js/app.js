@@ -21,6 +21,7 @@ const ROUTES = [
   [/^\/compras\/(\d+|nueva)$/, 'stock', 'purchase', 'purchases'],
   [/^\/equipos$/, 'devices', 'list', 'devices.view'],
   [/^\/equipos\/(\d+)$/, 'devices', 'detail', 'devices.view'],
+  [/^\/vendedores$/, 'devices', 'sellers', 'devices.edit'],
   [/^\/caja$/, 'finance', 'cash', 'cash'],
   [/^\/garantias$/, 'finance', 'warranties', 'warranties'],
   [/^\/reportes$/, 'finance', 'reports', 'finance'],
@@ -28,7 +29,7 @@ const ROUTES = [
 ];
 const NAV = [
   ['Principal', [['#/', 'home', 'Inicio'], ['#/ordenes', 'wrench', 'Órdenes', 'orders'], ['#/tablero', 'board', 'Tablero', 'orders'], ['#/agenda', 'calendar', 'Agenda de turnos', 'agenda'], ['#/clientes', 'users', 'Clientes', 'customers']]],
-  ['Precios y ventas', [['#/cotizador', 'calc', 'Cotizador rápido', 'prices.view'], ['#/precios', 'tag', 'Lista de precios', 'prices.view'], ['#/ventas', 'cart', 'Venta mostrador', 'sales'], ['#/equipos', 'phone2', 'Equipos en venta', 'devices.view']]],
+  ['Precios y ventas', [['#/cotizador', 'calc', 'Cotizador rápido', 'prices.view'], ['#/precios', 'tag', 'Lista de precios', 'prices.view'], ['#/ventas', 'cart', 'Venta mostrador', 'sales'], ['#/equipos', 'phone2', 'Equipos en venta', 'devices.view'], ['#/vendedores', 'users', 'Vendedores de usados', 'devices.edit']]],
   ['Stock', [['#/repuestos', 'box', 'Repuestos', 'stock.view'], ['#/accesorios', 'phone', 'Accesorios', 'stock.view'], ['#/compras', 'truck', 'Proveedores y compras', 'purchases']]],
   ['Finanzas', [['#/caja', 'wallet', 'Caja', 'cash'], ['#/cuentas', 'book', 'Cuentas corrientes', 'accounts'], ['#/garantias', 'shield', 'Garantías', 'warranties'], ['#/reportes', 'chart', 'Reportes', 'finance']]],
   ['Sistema', [['#/config', 'settings', 'Configuración', 'settings']]],

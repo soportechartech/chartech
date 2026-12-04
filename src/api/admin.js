@@ -1,10 +1,15 @@
 // Caja, agenda, garantías, panel, reportes, notificaciones, búsqueda, configuración, usuarios, respaldos
 import { Router } from 'express';
+import { encrypt } from '../ai/secret.js';
+import { detectProvider } from '../ai/llm.js';
+import { PROVIDERS } from '../ai/providers.js';
 import { q, tx } from '../db.js';
 import { h, bad, num, str, getSettings, setSetting, waLink, fill, firstName, fdate } from '../util.js';
 import { perm, can, hashPw, ROLES } from '../auth.js';
 import { ORDER_SELECT, withBalance } from '../orders-core.js';
 import { sendMail, emailConfigured, smtpFromEnv } from '../mailer.js';
+
+const PROVIDER_IDS = Object.keys(PROVIDERS);
 import { backupNow, listBackups, backupPath } from '../backup.js';
 
 export const r = Router();
@@ -154,13 +159,20 @@ r.get('/search', h((req) => {
 }));
 
 // ---------- Configuración ----------
-r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.ai_api_key = s.ai_api_key ? '••••••••' : ''; s.ai_key_env = !!process.env.GEMINI_API_KEY; s.smtp_env = smtpFromEnv(); s.email_ok = emailConfigured(); return s; }));
+r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.ai_api_key = s.ai_api_key ? '••••••••' : ''; s.ai_key_env = !!(process.env.AI_API_KEY || process.env.GEMINI_API_KEY); s.smtp_env = smtpFromEnv(); s.email_ok = emailConfigured(); return s; }));
 r.put('/settings', perm('settings'), h((req) => {
   const b = req.body || {};
   for (const [k, v] of Object.entries(b)) {
     if (['smtp_pass', 'ai_api_key'].includes(k) && (v === '••••••••')) continue;
     if (['email_ok', 'ai_key_env', 'smtp_env'].includes(k)) continue;
-    if (k === 'ai_api_key') { setSetting(k, String(v || '').trim()); continue; }
+    if (k === 'ai_api_key') {
+      const key = String(v || '').trim();
+      setSetting(k, key ? encrypt(key) : '');
+      // Si no se eligió proveedor a mano, se detecta por el formato de la clave
+      if (key && !b.ai_provider) { const p = detectProvider(key); if (p) setSetting('ai_provider', p); }
+      continue;
+    }
+    if (k === 'ai_provider' && !PROVIDER_IDS.includes(v)) continue;
     setSetting(k, v);
   }
   return { ok: true };

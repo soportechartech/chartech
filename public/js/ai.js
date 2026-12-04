@@ -1,4 +1,4 @@
-// Asistente de IA (Google Gemini): panel de chat, diagnóstico asistido y mejora de mensajes
+// Asistente de IA (Gemini, ChatGPT, Claude u OpenRouter): panel de chat, diagnóstico asistido y mejora de mensajes
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, money, copyText, resizeImage, openWhatsApp, loading, badge } from './lib.js';
 
 const KEY = 'ct_ai_chat_v1';
@@ -67,7 +67,7 @@ function panel() {
   if (p) return p;
   p = document.createElement('aside');
   p.id = 'aip'; p.className = 'ai-panel';
-  p.innerHTML = `<div class="ai-h"><div class="ai-logo">${icon('sparkle')}</div><div class="grow"><b>Asistente CharTech</b><small>Con Google Gemini</small></div>
+  p.innerHTML = `<div class="ai-h"><div class="ai-logo">${icon('sparkle')}</div><div class="grow"><b>Asistente CharTech</b><small>Con ${esc(state.ai?.provider_label || 'IA')}</small></div>
       <button class="btn ghost icon" id="ai-new" title="Nueva conversación">${icon('refresh')}</button><button class="btn ghost icon" id="ai-x" title="Cerrar (Esc)">${icon('x')}</button></div>
     <div class="ai-body" id="aib"></div>
     <div class="ai-foot"><div id="ai-ctx"></div><div id="ai-imgp"></div>
@@ -148,7 +148,7 @@ export const toggleAssistant = () => ($('#aip')?.classList.contains('open') ? cl
 // Botón de la barra superior (se actualiza al cambiar la configuración)
 export function aiTopButton() {
   if (aiOn()) return `<button class="btn ai-btn" id="aibtn" title="Asistente de IA (Ctrl+J)">${icon('sparkle')}<span class="hide-m">Asistente IA</span></button>`;
-  if (state.user?.role === 'admin' && !state.ai?.ready) return `<a class="btn ghost ai-btn off" id="aibtn" href="#/config?tab=ia" title="Conectar Gemini">${icon('sparkle')}<span class="hide-m">Activar IA</span></a>`;
+  if (state.user?.role === 'admin' && !state.ai?.ready) return `<a class="btn ghost ai-btn off" id="aibtn" href="#/config?tab=ia" title="Conectar la IA">${icon('sparkle')}<span class="hide-m">Activar IA</span></a>`;
   return '<span id="aibtn" hidden></span>';
 }
 export function bindAiTop() {

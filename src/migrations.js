@@ -82,6 +82,61 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_device_res_active ON device_reservations(de
       add('expense_categories', ['Compra de equipos', 'Comisiones de medios de pago', 'Devolución de señas']);
     },
   },
+  {
+    version: 4,
+    name: 'IA con cualquier proveedor (Gemini, ChatGPT, Claude, OpenRouter): registro de proveedor y errores',
+    up(db, h) {
+      h.addColumn('ai_usage', 'provider', 'TEXT');
+      h.addColumn('ai_usage', 'error', 'TEXT');
+      // Las instalaciones anteriores usaban siempre Google Gemini
+      const key = db.prepare("SELECT value FROM settings WHERE key='ai_api_key'").get();
+      if (key && JSON.parse(key.value || '""')) h.setDefault('ai_provider', 'gemini');
+      db.exec("UPDATE ai_usage SET provider='gemini' WHERE provider IS NULL");
+    },
+  },
+  {
+    version: 5,
+    name: 'Agenda de vendedores (compras de usados a particulares, separada de clientes)',
+    up(db, h) {
+      db.exec(`CREATE TABLE IF NOT EXISTS sellers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, dni TEXT, phone TEXT, email TEXT, address TEXT, notes TEXT,
+        created_at TEXT DEFAULT (datetime('now','localtime')), updated_at TEXT DEFAULT (datetime('now','localtime')));
+        CREATE INDEX IF NOT EXISTS ix_sellers_name ON sellers(name);
+        CREATE INDEX IF NOT EXISTS ix_sellers_dni ON sellers(dni);`);
+      h.addColumn('devices', 'seller_id', 'INTEGER REFERENCES sellers(id)');
+      db.exec('CREATE INDEX IF NOT EXISTS ix_devices_seller ON devices(seller_id)');
+      // Los equipos comprados a particulares que se cargaron como "cliente" pasan a la agenda de vendedores
+      const rows = db.prepare(`SELECT DISTINCT c.id, c.name, c.dni, c.phone, c.email, c.address FROM devices d JOIN customers c ON c.id=d.seller_customer_id
+        WHERE d.origin='particular' AND d.seller_id IS NULL`).all();
+      for (const c of rows) {
+        const sid = db.prepare('INSERT INTO sellers(name,dni,phone,email,address,notes) VALUES(?,?,?,?,?,?)').run(c.name, c.dni, c.phone, c.email, c.address, 'Pasado desde Clientes al actualizar').lastInsertRowid;
+        db.prepare("UPDATE devices SET seller_id=? WHERE origin='particular' AND seller_customer_id=?").run(sid, c.id);
+      }
+    },
+  },
+  {
+    version: 6,
+    name: 'Catálogo de marcas y modelos, tipo de equipo en órdenes y reconocimiento de modelo por IMEI',
+    up(db, h) {
+      db.exec(`CREATE TABLE IF NOT EXISTS device_catalog(id INTEGER PRIMARY KEY, type TEXT NOT NULL DEFAULT 'celular', brand TEXT NOT NULL COLLATE NOCASE, model TEXT NOT NULL COLLATE NOCASE,
+          aliases TEXT, brand_rank INTEGER DEFAULT 99, source TEXT DEFAULT 'base', hidden INTEGER DEFAULT 0, uses INTEGER DEFAULT 0,
+          created_at TEXT DEFAULT (datetime('now','localtime')), UNIQUE(type, brand, model));
+        CREATE INDEX IF NOT EXISTS ix_device_catalog_brand ON device_catalog(type, brand);
+        CREATE TABLE IF NOT EXISTS imei_tac(tac TEXT PRIMARY KEY, type TEXT, brand TEXT, model TEXT, hits INTEGER DEFAULT 1, updated_at TEXT DEFAULT (datetime('now','localtime')));`);
+      h.addColumn('orders', 'device_type', "TEXT DEFAULT 'celular'");
+      // Los modelos que el taller ya usó (lista de precios, órdenes, equipos en venta) quedan en el catálogo como propios.
+      // Los iPhone que venían de ejemplo en la lista de precios no se pasan (el catálogo es solo Android); los precios quedan.
+      db.exec(`INSERT OR IGNORE INTO device_catalog(type,brand,model,source) SELECT 'celular', brand, model, 'usuario' FROM models WHERE brand IS NOT NULL AND brand<>'' AND model IS NOT NULL AND model<>'' AND brand NOT IN ('Apple','iPhone');
+        INSERT OR IGNORE INTO device_catalog(type,brand,model,source) SELECT 'celular', TRIM(brand), TRIM(model), 'usuario' FROM orders WHERE TRIM(COALESCE(brand,''))<>'' AND TRIM(COALESCE(model,''))<>''
+          GROUP BY LOWER(TRIM(brand)), LOWER(TRIM(model)) HAVING COUNT(*) >= 2;
+        INSERT OR IGNORE INTO device_catalog(type,brand,model,source) SELECT COALESCE(type,'celular'), TRIM(brand), TRIM(model), 'usuario' FROM devices WHERE TRIM(COALESCE(brand,''))<>'' AND TRIM(COALESCE(model,''))<>'';`);
+      // Checklist: el taller trabaja con Android (huella / reconocimiento facial en lugar de Face ID)
+      const row = db.prepare("SELECT value FROM settings WHERE key='checklist_items'").get();
+      if (row) {
+        const list = JSON.parse(row.value || '[]');
+        if (Array.isArray(list) && list.includes('Face ID / Huella')) db.prepare("UPDATE settings SET value=? WHERE key='checklist_items'").run(JSON.stringify(list.map((x) => (x === 'Face ID / Huella' ? 'Huella / desbloqueo facial' : x))));
+      }
+    },
+  },
 ];
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -140,4 +195,26 @@ export function runMigrations(db, { backupDir, hadData, log = console.log } = {}
     }
   }
   return { from, to, applied, backup };
+}
+
+// Carga en la base los modelos nuevos del catálogo incluido en CharTech (sin tocar los que el taller editó u ocultó).
+export function syncDeviceCatalog(db, { CATALOG_VERSION, catalogRows }) {
+  const cur = db.prepare("SELECT value FROM settings WHERE key='device_catalog_version'").get();
+  if (cur && Number(JSON.parse(cur.value)) >= CATALOG_VERSION) return 0;
+  // Si el taller ya lo tenía cargado como propio, pasa a ser "de fábrica" (y suma los códigos de modelo); lo oculto sigue oculto
+  const ins = db.prepare(`INSERT INTO device_catalog(type,brand,model,aliases,brand_rank,source) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(type,brand,model) DO UPDATE SET source='base', aliases=COALESCE(device_catalog.aliases, excluded.aliases)`);
+  const count = () => db.prepare('SELECT COUNT(*) n FROM device_catalog').get().n;
+  const before = count();
+  const rank = db.prepare("UPDATE device_catalog SET brand_rank=? WHERE type=? AND brand=? AND brand_rank=99");
+  let n = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of catalogRows()) { ins.run(r.type, r.brand, r.model, r.aliases || null, r.brand_rank, 'base'); rank.run(r.brand_rank, r.type, r.brand); }
+    n = count() - before;
+    db.prepare("INSERT INTO settings(key,value) VALUES('device_catalog_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(CATALOG_VERSION));
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  if (n) console.log(`[catálogo] ${n} modelos de equipos agregados`);
+  return n;
 }

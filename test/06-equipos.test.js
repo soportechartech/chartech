@@ -31,11 +31,32 @@ describe('equipos en venta', () => {
     assert.equal((await u.tecnico.post('/api/devices', { brand: 'Samsung', model: 'A15', purchase_cost: 1 })).status, 403);
     assert.equal((await u.mostrador.post('/api/devices', { brand: 'Samsung', model: 'A15', purchase_cost: 1 })).status, 403);
     const r = await u.admin.ok('POST', '/api/devices', { type: 'celular', condition: 'usado', brand: 'Samsung', model: 'A15', storage: '128 GB', imei: '356789012345671', price: 150000,
-      origin: 'particular', seller_customer_id: beto, purchase_cost: 90000, paid_now: true, pay_method: 'Efectivo' });
+      origin: 'particular', seller: { name: 'Carlos Particular', dni: '30.111.222', phone: '3513333333' }, purchase_cost: 90000, paid_now: true, pay_method: 'Efectivo' });
     dev = r.id; assert.match(r.code, /^CTE\d{6}$/);
     assert.deepEqual(cash(dev), [{ type: 'egreso', category: 'Compra de equipos', method: 'Efectivo', amount: 90000 }]);
     const d = await u.admin.ok('GET', `/api/devices/${dev}`);
     assert.equal(d.purchase_cost, 90000); assert.equal(d.profit, 60000); assert.equal(d.status, 'preparacion');
+    // el vendedor particular va a la agenda de Vendedores, NO a Clientes
+    assert.equal(d.seller_name, 'Carlos Particular'); assert.equal(d.seller.dni, '30111222');
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM customers WHERE name='Carlos Particular'").get().n, 0);
+  });
+  test('vendedores: agenda aparte, reutilizable por id o DNI, solo el nombre es obligatorio; permuta exige cliente', async () => {
+    const list = await u.admin.ok('GET', '/api/sellers?q=30111');
+    assert.equal(list.length, 1); assert.equal(list[0].devices_count, 1);
+    const sid = list[0].id;
+    assert.equal((await u.admin.post('/api/sellers', { dni: '1' })).status, 400);
+    const solo = await u.admin.ok('POST', '/api/sellers', { name: 'Solo Nombre' }); assert.ok(solo.id);
+    const again = await u.admin.ok('POST', '/api/sellers', { name: 'Otro nombre', dni: '30111222' }); assert.equal(again.id, sid, 'mismo DNI = mismo vendedor');
+    const r2 = await u.admin.ok('POST', '/api/devices', { brand: 'Motorola', model: 'Moto G24', origin: 'particular', seller_id: sid, purchase_cost: 0 });
+    assert.equal((await u.admin.ok('GET', `/api/sellers/${sid}`)).devices.length, 2);
+    assert.equal((await u.admin.del(`/api/sellers/${sid}`)).status, 400, 'no se borra si tiene equipos');
+    assert.equal((await u.admin.ok('DELETE', `/api/sellers/${solo.id}`)).ok, true);
+    assert.equal((await u.admin.post('/api/devices', { brand: 'X', model: 'Y', origin: 'permuta' })).status, 400);
+    const p = await u.admin.ok('POST', '/api/devices', { brand: 'Xiaomi', model: 'Redmi 13C', origin: 'permuta', seller_customer_id: beto, purchase_cost: 0 });
+    assert.equal((await u.admin.ok('GET', `/api/devices/${p.id}`)).seller_name, 'Beto Vendedor');
+    assert.equal((await u.mostrador.get('/api/sellers')).status, 403); assert.equal((await u.tecnico.get('/api/sellers')).status, 403);
+    // se borran para no alterar las cuentas de las pruebas siguientes
+    for (const id of [r2.id, p.id]) await u.admin.ok('POST', `/api/devices/${id}/status`, { status: 'baja' });
   });
   test('IMEI repetido entre equipos no vendidos se rechaza; particular sin cliente se rechaza', async () => {
     assert.equal((await u.admin.post('/api/devices', { brand: 'X', model: 'Y', imei: '356789012345671' })).status, 409);

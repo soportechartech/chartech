@@ -5,6 +5,10 @@ import { q, tx, UPLOADS_DIR } from '../db.js';
 import { h, bad, num, str, randToken, waLink, getSettings, money, notify, publicUrl, cleanEmail } from '../util.js';
 import { perm, can } from '../auth.js';
 import { ORDER_SELECT, withBalance, getOrder, orderItems, addEvent, setStatus, statusByKind, messageFor, orderVars, warrantyDays } from '../orders-core.js';
+import { rememberDevice } from '../device-catalog.js';
+import { TYPES } from '../data/catalogo-equipos.js';
+
+const cleanDeviceType = (t) => (TYPES.some(([id]) => id === t) ? t : 'celular');
 import { sendMail } from '../mailer.js';
 
 const r = Router();
@@ -98,9 +102,9 @@ r.post('/', h((req) => {
     const customerId = ensureCustomer(b, req.user.id);
     const first = q.get('SELECT id FROM statuses ORDER BY sort LIMIT 1');
     const modelId = ensureModel(b.brand, b.model);
-    const res = q.run(`INSERT INTO orders(token,customer_id,brand,model,model_id,imei,color,unlock_type,unlock_code,problem,accessories,checklist_in,damages,status_id,technician_id,priority,due_date,internal_notes,warranty_of,appointment_id,created_by)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      randToken(14), customerId, str(b.brand), str(b.model), modelId, str(b.imei), str(b.color), str(b.unlock_type), str(b.unlock_code), str(b.problem), str(b.accessories),
+    const res = q.run(`INSERT INTO orders(token,customer_id,device_type,brand,model,model_id,imei,color,unlock_type,unlock_code,problem,accessories,checklist_in,damages,status_id,technician_id,priority,due_date,internal_notes,warranty_of,appointment_id,created_by)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      randToken(14), customerId, cleanDeviceType(b.device_type), str(b.brand), str(b.model), modelId, str(b.imei), str(b.color), str(b.unlock_type), str(b.unlock_code), str(b.problem), str(b.accessories),
       JSON.stringify(b.checklist_in || {}), JSON.stringify(b.damages || []), first.id, b.technician_id || null, b.priority || 'normal', str(b.due_date) || null,
       str(b.internal_notes), b.warranty_of || null, b.appointment_id || null, req.user.id);
     const oid = res.lastInsertRowid;
@@ -119,10 +123,11 @@ r.post('/', h((req) => {
     }
     return oid;
   });
+  rememberDevice({ imei: b.imei, type: cleanDeviceType(b.device_type), brand: b.brand, model: b.model });
   return getOrder(id);
 }));
 
-const EDITABLE = ['brand', 'model', 'imei', 'color', 'unlock_type', 'unlock_code', 'problem', 'accessories', 'technician_id', 'priority', 'due_date', 'diagnosis', 'internal_notes', 'warranty_days', 'customer_id'];
+const EDITABLE = ['device_type', 'brand', 'model', 'imei', 'color', 'unlock_type', 'unlock_code', 'problem', 'accessories', 'technician_id', 'priority', 'due_date', 'diagnosis', 'internal_notes', 'warranty_days', 'customer_id'];
 r.put('/:id', h((req) => {
   const o = getOrder(req.params.id);
   const b = req.body || {};
@@ -130,8 +135,10 @@ r.put('/:id', h((req) => {
   for (const k of EDITABLE) if (k in b) { sets.push(`${k}=?`); p.push(b[k] === '' ? null : b[k]); }
   for (const k of ['checklist_in', 'checklist_out', 'damages']) if (k in b) { sets.push(`${k}=?`); p.push(JSON.stringify(b[k])); }
   if ('brand' in b || 'model' in b) { sets.push('model_id=?'); p.push(ensureModel(b.brand ?? o.brand, b.model ?? o.model)); }
+  if ('device_type' in b) p[sets.indexOf('device_type=?')] = cleanDeviceType(b.device_type);
   if (!sets.length) return getOrder(o.id);
   q.run(`UPDATE orders SET ${sets.join(',')}, updated_at=datetime('now','localtime') WHERE id=?`, ...p, o.id);
+  if ('imei' in b || 'brand' in b || 'model' in b) rememberDevice({ imei: b.imei ?? o.imei, type: b.device_type ?? o.device_type, brand: b.brand ?? o.brand, model: b.model ?? o.model });
   if ('diagnosis' in b && b.diagnosis !== o.diagnosis && b.diagnosis) addEvent(o.id, 'diagnosis', `Diagnóstico: ${b.diagnosis}`, true, req.user.id);
   if ('technician_id' in b && Number(b.technician_id) !== o.technician_id && b.technician_id) {
     const t = q.get('SELECT name FROM users WHERE id=?', b.technician_id);

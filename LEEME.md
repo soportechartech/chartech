@@ -24,10 +24,22 @@ Sistema propio para el local: órdenes de reparación, presupuestos, avisos por 
 | **Garantías** | Vigentes, por vencer y vencidas; botón para ingresar un reclamo vinculado a la orden original. |
 | **Agenda de turnos** | Semana con turnos, recordatorio por WhatsApp y “Recibir equipo” que crea la orden. |
 | **Reportes** | Ingresos, egresos, ganancia bruta y neta, ticket promedio, arreglos más hechos, marcas, técnicos, etc. Exporta la caja a Excel (CSV). |
-| **Asistente con IA (Gemini)** | Chat que consulta tus datos reales (órdenes, stock, precios, caja, finanzas), diagnóstico de órdenes con fotos, mejora de mensajes al cliente, análisis de reportes y “¿Qué compro?”. Ver sección 9. |
+| **Equipos en venta** | Celulares, tablets y notebooks nuevos o usados para vender: costo, precio, ficha pública, reservas y venta con caja. Los usados comprados a particulares quedan en la agenda **Vendedores de usados** (no se mezclan con los clientes). |
+| **Marcas y modelos** | Lista de marcas y modelos Android más comunes de Latinoamérica (celulares, tablets, notebooks y PC) para elegir con dos o tres letras al recibir equipos, cargar repuestos o equipos en venta. Aprende los modelos que usás y los reconoce por el IMEI. |
+| **Asistente con IA** | Funciona con **Google Gemini, ChatGPT (OpenAI), Claude (Anthropic) u OpenRouter**, con tu propia clave. Chat que consulta tus datos reales (órdenes, stock, precios, caja, finanzas), diagnóstico de órdenes con fotos, mejora de mensajes al cliente, análisis de reportes y “¿Qué compro?”. Ver sección 9. |
 | **Configuración** | Datos del negocio, mensajes, estados de reparación, listas, email, usuarios y copias de seguridad. |
 
 **Roles:** *Administrador* (todo), *Técnico* (órdenes, clientes, agenda, garantías; ve precios y stock pero no los modifica ni ve la caja) y *Mostrador* (lo del técnico + ventas, caja, cobros y cuentas corrientes).
+
+
+### Recibir equipos rápido
+
+- **Tipo de equipo:** al crear la orden elegís *Celular, Tablet, Notebook, PC u Otro*. Cada tipo tiene su propio **checklist de ingreso** (por ejemplo, la notebook pide teclado, touchpad, bisagras…) y sus fallas y accesorios típicos. Los checklists se cambian en *Configuración → Listas*.
+- **Marca y modelo de una lista:** escribí *a15*, *g24* o *note 13* y elegí con el mouse o con ↑ ↓ Enter. También encuentra por código de modelo (por ejemplo *SM-A155M*). Si el modelo no está, aparece **Agregar a la lista** y queda guardado para la próxima.
+- **IMEI:** cuando cargás un equipo con IMEI, CharTech aprende a qué modelo corresponde. La próxima vez que escanees un IMEI de ese mismo modelo, la marca y el modelo se completan solos.
+- **Botones rápidos:** debajo de *Falla*, *Accesorios* y *Color* hay botones de un toque (por ejemplo *No carga*, *Pantalla rota*, *Chip*, *Funda*). Se editan en *Configuración → Listas*.
+- **Repuestos y accesorios:** en *Compatible con* elegís uno o varios modelos de la lista; el nombre del producto se arma solo (por ejemplo *Módulo Samsung Galaxy A15 OLED*). Al agregar un repuesto a una orden, primero aparecen los **compatibles** con ese equipo.
+- *Configuración → Marcas y modelos*: buscar, agregar, corregir, ocultar los que no uses o volver a mostrarlos.
 
 ---
 
@@ -154,18 +166,24 @@ Necesitás un dominio (por ejemplo `chartech.com.ar` en NIC Argentina o cualquie
 
 ---
 
-## 9. Asistente con inteligencia artificial (Google Gemini)
+## 9. Asistente con inteligencia artificial
 
-CharTech se puede conectar con **Google Gemini** para que te ayude en el día a día. Es opcional: si no cargás una clave, el sistema funciona igual que siempre.
+CharTech se puede conectar con la IA que prefieras: **Google Gemini**, **ChatGPT (OpenAI)**, **Claude (Anthropic)** u **OpenRouter** (una sola clave para cientos de modelos). Cada taller usa **su propia clave**. Es opcional: si no cargás una clave, el sistema funciona igual que siempre.
 
-### Activarlo (5 minutos, gratis)
+### Activarlo (5 minutos)
 
-1. Entrá a **https://aistudio.google.com/apikey** con tu cuenta de Google.
-2. Aceptá los términos y tocá **Create API key** (crear clave). Copiá la clave (empieza con `AIza…`).
-3. En CharTech: *Configuración → Inteligencia artificial* → pegala en **Clave de API de Gemini** y tocá **Guardar**.
-4. Tocá **Probar conexión**. Si dice *Conectado*, arriba aparece el botón **Asistente IA** (también se abre con **Ctrl + J**).
+1. Sacá una clave de API en la empresa que elijas:
+   - Google Gemini (tiene plan gratis): **https://aistudio.google.com/apikey** → *Create API key* (empieza con `AIza…`).
+   - ChatGPT / OpenAI: **https://platform.openai.com/api-keys** (empieza con `sk-…`; requiere saldo cargado).
+   - Claude / Anthropic: **https://console.anthropic.com/settings/keys** (empieza con `sk-ant-…`; requiere saldo cargado).
+   - OpenRouter: **https://openrouter.ai/keys** (empieza con `sk-or-…`; tiene algunos modelos gratis).
+2. En CharTech: *Configuración → Inteligencia artificial* → pegá la clave. La empresa se reconoce sola por el formato de la clave.
+3. Tocá **Ver modelos disponibles**: aparece la lista real de modelos que tu clave puede usar. Elegí el **modelo principal** y, si querés, un **modelo de respaldo** (se usa solo cuando el principal está saturado o falla).
+4. **Guardar** y **Probar conexión**. Si dice *Conectado*, arriba aparece el botón **Asistente IA** (también se abre con **Ctrl + J**).
 
-> Alternativa: en lugar de cargarla en pantalla, podés poner `GEMINI_API_KEY=tu_clave` en `config.env` (tiene prioridad). Con `GEMINI_MODEL=` podés forzar un modelo.
+> La clave se guarda **cifrada** en la base de datos. Si restaurás una copia de seguridad en otra PC, tenés que volver a pegar la clave.
+>
+> Alternativa: en lugar de cargarla en pantalla, podés poner `AI_API_KEY=tu_clave` (y opcionalmente `AI_PROVIDER=` y `AI_MODEL=`) en `config.env` (tiene prioridad). `GEMINI_API_KEY` de la versión anterior sigue funcionando.
 
 ### Qué hace
 
@@ -179,19 +197,20 @@ CharTech se puede conectar con **Google Gemini** para que te ayude en el día a 
 | **Reportes → Analizar con IA** | Cómo viene el período comparado con el anterior y recomendaciones concretas. |
 | **Repuestos / Accesorios → ¿Qué compro?** | Lista de compras según stock mínimo y lo que más se vende, agrupada por proveedor. |
 
-En *Configuración → Inteligencia artificial* también podés: elegir el modelo, apagar la IA, elegir qué roles la usan (el administrador siempre puede), si se mandan las fotos en el diagnóstico, escribir **instrucciones para el asistente** (tus proveedores, garantías, horarios, qué no reparás…) y ver cuántas consultas se usaron en el mes.
+En *Configuración → Inteligencia artificial* también podés: cambiar de empresa o de modelo, apagar la IA, elegir qué roles la usan (el administrador siempre puede), si se mandan las fotos en el diagnóstico, escribir **instrucciones para el asistente** (tus proveedores, garantías, horarios, qué no reparás…) ver cuántas consultas se usaron en el mes y los **últimos errores** con el detalle que devolvió la empresa de IA.
 
 ### Seguridad y privacidad
 
 - El asistente **solo lee** datos. No modifica órdenes, stock ni caja: los cambios los hacés vos tocando un botón.
 - Cada usuario solo puede consultar lo que su rol permite: un **técnico no puede preguntar por la caja ni las ganancias**.
-- A Google **nunca** se envían teléfonos, emails, DNI, direcciones, IMEI, claves o patrones de desbloqueo, ni contraseñas. Sí se envían nombres de clientes, equipos, fallas, precios y montos para poder responder.
-- En el **plan gratis** Google puede usar las consultas para mejorar sus productos. Si activás la facturación en AI Studio (plan pago), no las usa.
+- A la empresa de IA **nunca** se le envían teléfonos, emails, DNI, direcciones, IMEI, claves o patrones de desbloqueo, ni contraseñas. Sí se envían nombres de clientes, equipos, fallas, precios y montos para poder responder.
+- En los **planes gratis** (por ejemplo el de Gemini o los modelos gratis de OpenRouter) la empresa puede usar las consultas para mejorar sus productos. En los planes pagos, en general, no. Revisá las condiciones de la empresa que elijas.
 - La IA puede equivocarse: revisá precios y montos importantes antes de usarlos.
 
 ### Límites y costo
 
-- El plan gratis de Gemini tiene un límite de consultas por minuto y por día, que alcanza de sobra para un local. Si aparece *“Se alcanzó el límite de consultas”*, esperá un minuto (o hasta el otro día) o activá la facturación en AI Studio.
+- Cada empresa cobra por uso según el modelo; el costo lo paga el taller con su clave. El plan gratis de Gemini alcanza de sobra para un local, pero tiene un límite por minuto y por día.
+- Si el modelo está **saturado**, CharTech reintenta solo dos veces y, si configuraste un modelo de respaldo, lo usa. Si igual falla, el mensaje muestra el motivo real (por ejemplo *503 · The model is overloaded* o *límite de consultas*), y queda registrado en *Configuración → Inteligencia artificial → Últimos errores*.
 - La IA necesita **internet**; el resto de CharTech sigue funcionando sin conexión.
 
 ---
@@ -312,8 +331,9 @@ docker compose up -d
 | No abre desde el celular | Mismo WiFi, red “Privada” y ejecutar `Permitir acceso desde celulares` como administrador. |
 | WhatsApp no abre el chat | Instalá WhatsApp para Windows o iniciá sesión en web.whatsapp.com. Revisá que el número del cliente esté bien. |
 | El email da error | Revisá la contraseña de aplicación de Gmail (sección 7) y tocá *Probar*. |
-| La IA dice “clave inválida” | Volvé a copiar la clave de aistudio.google.com/apikey, pegala en *Configuración → Inteligencia artificial*, Guardar y Probar conexión. |
-| La IA dice “modelo no disponible” | En la misma pantalla elegí *Gemini 3.8 Flash* o *Último Flash*. |
+| La IA dice “clave inválida” | Volvé a copiar la clave desde la página de tu empresa de IA (sección 9), pegala en *Configuración → Inteligencia artificial*, Guardar y Probar conexión. Si restauraste una copia en otra PC, la clave hay que pegarla de nuevo. |
+| La IA dice “saturado” o “no responde” | Esperá un minuto o elegí un **modelo de respaldo** de otra familia (por ejemplo uno *Flash* o *mini*). En *Últimos errores* ves el motivo exacto. |
+| La IA dice “modelo no disponible” | En la misma pantalla tocá **Ver modelos disponibles** y elegí otro de la lista. |
 | Algo no funciona | Mirá `data\chartech.log`. |
 
 ---
@@ -325,7 +345,7 @@ CharTech\
 ├─ INSTALAR.bat · INICIAR CharTech.bat · DETENER CharTech.bat
 ├─ Inicio automatico - ACTIVAR.bat / DESACTIVAR.bat
 ├─ Permitir acceso desde celulares (como administrador).bat
-├─ config.env.ejemplo       ← configuración opcional (puerto, carpetas, clave de Gemini)
+├─ config.env.ejemplo       ← configuración opcional (puerto, carpetas, clave de IA)
 ├─ data\                    ← TUS DATOS (se crea solo): chartech.db, uploads\, backups\
 ├─ public\                  ← pantallas del sistema
 ├─ src\ · server.js         ← servidor

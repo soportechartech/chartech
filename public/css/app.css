@@ -383,3 +383,11 @@ code{background:var(--surface-2);padding:1px 5px;border-radius:5px;font-size:12p
 .dev-thumb img{width:96px;height:96px;object-fit:cover;border-radius:10px;cursor:zoom-in;border:1px solid var(--border)}
 table.kv{width:100%;border-collapse:collapse}table.kv td{padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;vertical-align:top}table.kv td:first-child{width:40%}
 .ok-t{color:#16A34A}
+/* Carga rápida de equipos (catálogo de marcas y modelos) */
+.quick-chips{gap:5px;margin-top:6px}
+.quick-chips .chip{padding:3px 9px;font-size:12px;border-radius:7px}
+.compat-box{border:1px solid var(--border);border-radius:10px;padding:6px;background:var(--surface)}
+.compat-box .compat-chips{gap:5px}
+.compat-box .compat-chips:not(:empty){margin-bottom:6px}
+.compat-box .compat-q{border:0;box-shadow:none;height:32px;background:transparent}
+.dropdown .it u{text-decoration:none;background:var(--primary-soft);border-radius:3px}

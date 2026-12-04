@@ -22,6 +22,8 @@ document.addEventListener('keydown', (e) => {
   const now = performance.now(); const gap = now - last; last = now;
   const t = e.target;
   if (e.key === 'Enter') {
+    // Si hay una lista desplegada (marca/modelo), el Enter elige de la lista: no es un lector
+    if (t?.parentElement?.querySelector(':scope > .dropdown:not([hidden])')) return;
     if (editable(t) && t.tagName === 'INPUT') {
       const v = t.value.trim(); const burst = wasBurst(v.length);
       if (v && (burst || t.dataset.scan !== undefined)) {

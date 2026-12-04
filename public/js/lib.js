@@ -115,7 +115,8 @@ export function modal({ title, body = '', size = '', actions = [], onMount, dism
     <div class="modal-b">${body}</div>${actions.length ? `<div class="modal-f">${actions.map((a, i) => `<button class="btn ${a.cls || ''}" data-a="${i}">${a.label}</button>`).join('')}</div>` : ''}</div>`;
   document.body.appendChild(bg);
   const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  // Escape cierra solo la ventana de arriba (cuando hay una ventana abierta encima de otra)
+  const onKey = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.modal-bg')].pop() === bg) close(); };
   document.addEventListener('keydown', onKey);
   $('[data-x]', bg).onclick = close;
   if (dismiss) bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
@@ -200,23 +201,77 @@ export function lightbox(src) {
 }
 
 // Buscador de clientes con alta rápida. onPick(cliente | {nuevo})
-export function customerPicker(container, onPick, { allowNew = true } = {}) {
-  container.innerHTML = `<div class="rel"><div class="search" style="max-width:none">${icon('search')}<input placeholder="Buscar cliente por nombre, teléfono o DNI…" autocomplete="off"></div><div class="dropdown" hidden></div></div>`;
+// Buscador genérico con desplegable y opción "Crear …" (clientes, vendedores, etc.)
+export function searchPicker(container, { placeholder, search, render, newLabel, onNew, onPick, minChars = 2 }) {
+  container.innerHTML = `<div class="rel"><div class="search" style="max-width:none">${icon('search')}<input placeholder="${esc(placeholder)}" autocomplete="off"></div><div class="dropdown" hidden></div></div>`;
   const input = $('input', container); const dd = $('.dropdown', container);
   const run = debounce(async () => {
     const term = input.value.trim();
-    if (term.length < 2) { dd.hidden = true; return; }
-    const list = await api.get('/customers' + qs({ q: term, limit: 8 })).catch(() => []);
-    dd.innerHTML = list.map((c) => `<div class="it" data-id="${c.id}"><span class="avatar" style="width:28px;height:28px;font-size:11px">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${esc(c.phone || '')} ${c.orders_count ? `· ${c.orders_count} órdenes` : ''}</div></div></div>`).join('')
-      + (allowNew ? `<div class="it" data-new>${icon('plus')}<b>Crear cliente “${esc(term)}”</b></div>` : '') || '<div class="empty">Sin resultados</div>';
+    if (term.length < minChars) { dd.hidden = true; return; }
+    const list = await search(term).catch(() => []);
+    dd.innerHTML = list.map((c, i) => `<div class="it" data-i="${i}">${render(c)}</div>`).join('')
+      + (onNew ? `<div class="it" data-new>${icon('plus')}<b>${esc(newLabel(term))}</b></div>` : '') || '<div class="empty">Sin resultados</div>';
     dd.hidden = false;
-    $$('.it', dd).forEach((it) => it.onclick = () => {
-      dd.hidden = true;
-      if (it.dataset.new !== undefined) onPick({ _new: true, name: term });
-      else onPick(list.find((c) => String(c.id) === it.dataset.id));
+    $$('.it', dd).forEach((it) => it.onmousedown = (ev) => {
+      ev.preventDefault(); dd.hidden = true;
+      if (it.dataset.new !== undefined) onNew(term); else onPick(list[Number(it.dataset.i)]);
     });
   });
   input.addEventListener('input', run);
   input.addEventListener('blur', () => setTimeout(() => { dd.hidden = true; }, 200));
   return input;
+}
+const looksLikePhone = (t) => /^[\d\s+()-]{6,}$/.test(t);
+const personRow = (c, extra = '') => `<span class="avatar" style="width:28px;height:28px;font-size:11px">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${esc([c.phone, c.dni ? `DNI ${c.dni}` : ''].filter(Boolean).join(' · '))} ${extra}</div></div>`;
+
+// Alta rápida de cliente en una ventana encima de la actual (no hace falta ir a Clientes)
+export function quickCustomer(term, onCreated) {
+  const phone = looksLikePhone(term) ? term : ''; const name = phone ? '' : term;
+  modal({ title: 'Nuevo cliente', body: `<form class="fg c2" id="qcf" onsubmit="return false">
+    <label class="f spanall">Nombre y apellido<input name="name" value="${esc(name)}" required></label>
+    <label class="f">WhatsApp / teléfono<input name="phone" value="${esc(phone)}" inputmode="tel" placeholder="11 2345 6789"></label>
+    <label class="f">DNI / CUIT<input name="dni" inputmode="numeric"></label>
+    <label class="f spanall">Email<input name="email" type="email"></label></form>`,
+  actions: [{ label: 'Cancelar' }, { label: 'Crear cliente', cls: 'primary', onClick: async (el) => {
+    const d = formData($('#qcf', el)); if (!d.name?.trim()) { toast('Falta el nombre', 'err'); return false; }
+    const c = await api.post('/customers', d); toast('Cliente creado'); onCreated(c);
+  } }] });
+}
+
+// inlineNew: en vez de abrir la ventana de alta, devuelve { _new, name } para que la pantalla pida los datos (órdenes y turnos)
+export function customerPicker(container, onPick, { allowNew = true, inlineNew = false } = {}) {
+  return searchPicker(container, {
+    placeholder: 'Buscar cliente por nombre, teléfono o DNI…',
+    search: (term) => api.get('/customers' + qs({ q: term, limit: 8 })),
+    render: (c) => personRow(c, c.orders_count ? `· ${c.orders_count} órdenes` : ''),
+    newLabel: (term) => `Crear cliente “${term}”`,
+    onNew: allowNew ? (term) => (inlineNew ? onPick({ _new: true, name: looksLikePhone(term) ? '' : term, phone: looksLikePhone(term) ? term : '' }) : quickCustomer(term, onPick)) : null,
+    onPick,
+  });
+}
+
+// Vendedores (particulares a los que se les compra un usado): agenda aparte de Clientes
+export function quickSeller(term, onCreated, s = {}) {
+  const phone = looksLikePhone(term) ? term : ''; const name = phone ? '' : term;
+  modal({ title: s.id ? 'Editar vendedor' : 'Nuevo vendedor', body: `<form class="fg c2" id="qsf" onsubmit="return false">
+    <label class="f spanall">Nombre y apellido<input name="name" value="${esc(s.name ?? name)}" required></label>
+    <label class="f">DNI <small class="muted">(recomendado)</small><input name="dni" inputmode="numeric" value="${esc(s.dni || '')}"></label>
+    <label class="f">Teléfono<input name="phone" inputmode="tel" value="${esc(s.phone ?? phone)}"></label>
+    <label class="f spanall">Dirección<input name="address" value="${esc(s.address || '')}"></label>
+    <label class="f spanall">Notas<textarea name="notes" style="min-height:50px">${esc(s.notes || '')}</textarea></label></form>
+    <p class="small muted" style="margin:8px 0 0">Solo el nombre es obligatorio. El DNI sirve para respaldar la compra si el IMEI tuviera algún reclamo.</p>`,
+  actions: [{ label: 'Cancelar' }, { label: s.id ? 'Guardar' : 'Crear vendedor', cls: 'primary', onClick: async (el) => {
+    const d = formData($('#qsf', el)); if (!d.name?.trim()) { toast('Falta el nombre', 'err'); return false; }
+    const r = s.id ? await api.put(`/sellers/${s.id}`, d) : await api.post('/sellers', d); toast(s.id ? 'Vendedor guardado' : 'Vendedor creado'); onCreated(r);
+  } }] });
+}
+export function sellerPicker(container, onPick) {
+  return searchPicker(container, {
+    placeholder: 'Buscar vendedor por nombre, DNI o teléfono…',
+    search: (term) => api.get('/sellers' + qs({ q: term, limit: 8 })),
+    render: (c) => personRow(c, c.devices_count ? `· ${c.devices_count} equipo(s) comprados` : ''),
+    newLabel: (term) => `Nuevo vendedor “${term}”`,
+    onNew: (term) => quickSeller(term, onPick),
+    onPick,
+  });
 }

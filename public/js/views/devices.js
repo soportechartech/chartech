@@ -1,7 +1,8 @@
 // Equipos en venta: listado, ficha, ingreso, libro de costos, fotos, reservas, venta y reporte.
-import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, copyText, resizeImage, lightbox, customerPicker } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, copyText, resizeImage, lightbox, customerPicker, sellerPicker, quickSeller } from '../lib.js';
 import { productSearch } from './widgets.js';
 import { openCamera, camButton } from '../scan.js';
+import { attachDevicePicker, quickChips, deviceQuick } from '../device-picker.js';
 
 const TYPES = [['celular', 'Celular'], ['notebook', 'Notebook'], ['pc', 'PC de escritorio'], ['tablet', 'Tablet'], ['otro', 'Otro']];
 const CONDS = [['usado', 'Usado'], ['nuevo', 'Nuevo'], ['reacondicionado', 'Reacondicionado']];
@@ -44,10 +45,10 @@ export async function list(el, _, query) {
 function deviceForm(d = null, onSaved) {
   const v = d || { type: 'celular', condition: 'usado', origin: 'proveedor', published: 1, specs: {} };
   const sp = v.specs || {};
-  let seller = null; let suppliers = [];
+  let seller = null; let vendor = null; let suppliers = [];
   const m = modal({ title: d ? `Editar ${esc(d.code)}` : 'Ingresar equipo', size: 'wide', body: `<form id="df" class="stack">
     <div class="fg c3"><label class="f">Tipo<select name="type">${opts(TYPES, v.type)}</select></label><label class="f">Estado<select name="condition">${opts(CONDS, v.condition)}</select></label><label class="f">Precio de venta<input name="price" data-num inputmode="decimal" value="${v.price ?? ''}"></label>
-    <label class="f">Marca<input name="brand" value="${esc(v.brand || '')}" placeholder="Samsung, Apple, Lenovo…"></label><label class="f">Modelo<input name="model" value="${esc(v.model || '')}" placeholder="A15, iPhone 12, IdeaPad 3…"></label><label class="f">Color<input name="color" value="${esc(v.color || '')}"></label>
+    <label class="f">Marca<input name="brand" value="${esc(v.brand || '')}" placeholder="Samsung, Motorola, Lenovo…"></label><label class="f">Modelo<input name="model" value="${esc(v.model || '')}" placeholder="Escribí y elegí: A15, G24, IdeaPad 3…"></label><label class="f">Color<input name="color" value="${esc(v.color || '')}"></label>
     <label class="f">Almacenamiento<input name="storage" value="${esc(v.storage || '')}" placeholder="128 GB"></label><label class="f">RAM<input name="ram" value="${esc(v.ram || '')}" placeholder="4 GB"></label><label class="f">Salud de batería %<input name="battery_health" inputmode="numeric" value="${v.battery_health ?? ''}"></label>
     <label class="f">IMEI<div class="row" style="gap:6px"><input name="imei" data-scan inputmode="numeric" value="${esc(v.imei || '')}" style="flex:1">${camButton('c-imei', 'Escanear IMEI')}</div></label><label class="f">IMEI 2<input name="imei2" data-scan inputmode="numeric" value="${esc(v.imei2 || '')}"></label>
     <label class="f">N.º de serie<div class="row" style="gap:6px"><input name="serial" data-scan value="${esc(v.serial || '')}" style="flex:1">${camButton('c-ser', 'Escanear número de serie')}</div></label></div>
@@ -58,7 +59,7 @@ function deviceForm(d = null, onSaved) {
     <label class="f">Código de barras de fábrica<input name="barcode" data-scan value="${esc(v.barcode || '')}" placeholder="Opcional"></label></div>
     <label class="check"><input type="checkbox" name="published" ${v.published ? 'checked' : ''}> Ficha pública para compartir por WhatsApp</label>
     ${d ? '' : `<div class="card" style="padding:12px;background:var(--surface-2)"><b>Origen y costo de compra</b><div class="fg c3 mt-s"><label class="f">Origen<select name="origin">${opts(ORIGINS, v.origin)}</select></label>
-      <label class="f" id="o-sup">Proveedor<select name="supplier_id"><option value="">—</option></select></label><div class="f" id="o-cus" hidden><span>Cliente que lo entrega</span><div id="cbox"></div></div>
+      <label class="f" id="o-sup">Proveedor<select name="supplier_id"><option value="">—</option></select></label><div class="f" id="o-sel" hidden><span>Vendedor (a quién se lo compraste)</span><div id="sbox"></div></div><div class="f" id="o-cus" hidden><span>Cliente que lo entrega en permuta</span><div id="cbox"></div></div>
       <label class="f" id="o-ord" hidden>Orden (CT-00012)<input name="order_id" placeholder="CT-00012"></label>
       <label class="f">Precio de compra<input name="purchase_cost" data-num inputmode="decimal" placeholder="0"></label>
       <label class="check" id="o-paid"><input type="checkbox" name="paid_now" checked> Pagado ahora (sale de la caja)</label><label class="f" id="o-meth">Medio de pago<select name="pay_method">${opts(state.settings.payment_methods || ['Efectivo'])}</select></label>
@@ -67,7 +68,7 @@ function deviceForm(d = null, onSaved) {
     const f = $('#df', el); const b = formData(f);
     b.published = $('[name=published]', f).checked;
     b.specs = Object.fromEntries($$('[data-spec]', f).map((i) => [i.dataset.spec, i.value.trim()]));
-    if (!d) { b.paid_now = $('[name=paid_now]', f).checked; if (seller) b.seller_customer_id = seller.id; }
+    if (!d) { b.paid_now = $('[name=paid_now]', f).checked; if (b.origin === 'permuta' && seller) b.seller_customer_id = seller.id; if (b.origin === 'particular' && vendor) b.seller_id = vendor.id; if (b.origin === 'particular' && !vendor) { toast('Indicá a quién le compraste el equipo', 'err'); return false; } if (b.origin === 'permuta' && !seller) { toast('Elegí el cliente que entrega el equipo', 'err'); return false; } }
     const r = d ? await api.put(`/devices/${d.id}`, b) : await api.post('/devices', b);
     toast(d ? 'Equipo actualizado' : `Equipo ingresado: ${r.code}`);
     if (onSaved) onSaved(); else location.hash = `#/equipos/${r.id}`;
@@ -75,13 +76,25 @@ function deviceForm(d = null, onSaved) {
   const el = m.el; const f = $('#df', el);
   const pcToggle = () => { $('#pcspecs', el).hidden = !['notebook', 'pc', 'tablet', 'otro'].includes($('[name=type]', f).value); };
   $('[name=type]', f).onchange = pcToggle; pcToggle();
+  // Marca y modelo desde la lista; chips de color, almacenamiento y RAM
+  attachDevicePicker({ brand: $('[name=brand]', f), model: $('[name=model]', f), imei: $('[name=imei]', f), type: () => $('[name=type]', f).value,
+    onPick: (x) => { if (x.type && x.type !== $('[name=type]', f).value) { $('[name=type]', f).value = x.type; pcToggle(); } } });
+  deviceQuick().then((qk) => {
+    for (const [name, list] of [['color', qk.colors], ['storage', qk.storage], ['ram', qk.ram]]) {
+      const inp = $(`[name=${name}]`, f); if (!inp || !list?.length) continue;
+      const box = document.createElement('div'); box.style.marginTop = '6px'; inp.after(box);
+      quickChips(box, name === 'color' ? list.slice(0, 10) : list, inp, { mode: 'set' });
+    }
+  });
   $('#c-imei', el).onclick = () => openCamera((c) => { $('[name=imei]', f).value = c.replace(/\D/g, ''); }, { title: 'Escanear IMEI (caja o *#06#)' });
   $('#c-ser', el).onclick = () => openCamera((c) => { $('[name=serial]', f).value = c; }, { title: 'Escanear número de serie' });
   if (!d) {
     api.get('/suppliers').then((s) => { suppliers = s; $('[name=supplier_id]', f).innerHTML = opts(suppliers.map((x) => [x.id, x.name]), '', { empty: '—' }); }).catch(() => {});
     const drawSeller = () => { const box = $('#cbox', el); if (seller) { box.innerHTML = `<div class="row between"><b>${esc(seller.name)}</b><button type="button" class="btn sm ghost" id="cx">Cambiar</button></div>`; $('#cx', box).onclick = () => { seller = null; drawSeller(); }; } else customerPicker(box, (c) => { seller = c; drawSeller(); }); };
     drawSeller();
-    const og = () => { const o = $('[name=origin]', f).value; $('#o-sup', el).hidden = o !== 'proveedor'; $('#o-cus', el).hidden = !['particular', 'permuta'].includes(o); $('#o-ord', el).hidden = o !== 'abandonado'; $('#o-paid', el).hidden = o === 'abandonado' || o === 'permuta'; $('#o-meth', el).hidden = o === 'abandonado' || o === 'permuta'; if (o === 'permuta' || o === 'abandonado') $('[name=paid_now]', f).checked = false; };
+    const drawVendor = () => { const box = $('#sbox', el); if (vendor) { box.innerHTML = `<div class="row between"><span><b>${esc(vendor.name)}</b>${vendor.dni ? ` <span class="small muted">DNI ${esc(vendor.dni)}</span>` : ''}</span><button type="button" class="btn sm ghost" id="sx">Cambiar</button></div>`; $('#sx', box).onclick = () => { vendor = null; drawVendor(); }; } else sellerPicker(box, (c) => { vendor = c; drawVendor(); }); };
+    drawVendor();
+    const og = () => { const o = $('[name=origin]', f).value; $('#o-sup', el).hidden = o !== 'proveedor'; $('#o-cus', el).hidden = o !== 'permuta'; $('#o-sel', el).hidden = o !== 'particular'; $('#o-ord', el).hidden = o !== 'abandonado'; $('#o-paid', el).hidden = o === 'abandonado' || o === 'permuta'; $('#o-meth', el).hidden = o === 'abandonado' || o === 'permuta'; if (o === 'permuta' || o === 'abandonado') $('[name=paid_now]', f).checked = false; };
     $('[name=origin]', f).onchange = og; og();
   }
 }
@@ -105,7 +118,7 @@ export async function detail(el, [id]) {
     <div class="card"><div class="card-h"><h3>Características</h3>${stBadge(d.status)}</div><div class="card-b"><table class="kv">${[
       ['IMEI', [d.imei, d.imei2].filter(Boolean).join(' / ')], ['N.º de serie', d.serial], ['Almacenamiento', d.storage], ['RAM', d.ram], ['Color', d.color], ['Batería', d.battery_health != null ? d.battery_health + '%' : ''],
       ...SPECS.map(([k, l]) => [l, d.specs?.[k]]), ['Incluye', d.includes], ['Estética', d.cosmetic], ['Garantía', `${d.warranty_days_effective} días`], ['Código de barras', d.barcode], ['Notas', d.notes],
-      ['Origen', `${(ORIGINS.find((o) => o[0] === d.origin) || [, d.origin])[1]}${d.supplier_name ? ' · ' + d.supplier_name : ''}${d.seller_name ? ' · ' + d.seller_name : ''}${d.order_code ? ' · orden ' + d.order_code : ''}`], ['Ingresó', fdatetime(d.created_at)]]
+      ['Origen', `${(ORIGINS.find((o) => o[0] === d.origin) || [, d.origin])[1]}${d.supplier_name ? ' · ' + d.supplier_name : ''}${d.seller_name ? ' · ' + d.seller_name + (d.seller?.dni ? ` (DNI ${d.seller.dni})` : '') + (d.seller?.phone ? ` · ${d.seller.phone}` : '') : ''}${d.order_code ? ' · orden ' + d.order_code : ''}`], ['Ingresó', fdatetime(d.created_at)]]
       .filter(([, x]) => x).map(([k, x]) => `<tr><td class="muted">${esc(k)}</td><td>${esc(x)}</td></tr>`).join('')}</table>${d.public_description ? `<p class="small">${esc(d.public_description)}</p>` : ''}</div></div>
   </div><div class="stack">
     <div class="card"><div class="card-b"><div class="row between"><span class="muted">${d.status === 'vendido' ? 'Vendido en' : 'Precio'}</span><b style="font-size:26px">${money(d.status === 'vendido' ? d.sold_price : d.price)}</b></div>
@@ -211,4 +224,26 @@ async function report(box) {
     ${r.by_type.length ? `<div class="card mt"><div class="card-h"><h3>Por tipo</h3></div><div class="list">${r.by_type.map((t) => `<div class="li"><span class="grow">${esc((TYPES.find((x) => x[0] === t.type) || [, t.type])[1])}</span>${t.count} · ${money(t.revenue)} · <b>${money(t.profit)}</b></div>`).join('')}</div></div>` : ''}`;
   };
   $('#go').onclick = () => load().catch(fail); load().catch(fail);
+}
+
+// ---------- Agenda de vendedores (particulares a los que se les compró un usado) ----------
+export async function sellers(el) {
+  el.innerHTML = pageHead('Vendedores de usados', 'Personas a las que les compraste equipos. Están separadas de Clientes: no aparecen en órdenes ni cuentas corrientes.', `<button class="btn primary" id="ns">${icon('plus')} Nuevo vendedor</button>`) + `
+    <div class="card"><div class="card-h"><div class="search" style="max-width:340px">${icon('search')}<input id="q" placeholder="Nombre, DNI o teléfono…"></div></div><div id="sl">${loading()}</div></div>`;
+  const load = async () => {
+    const list = await api.get('/sellers' + qs({ q: $('#q').value.trim() }));
+    $('#sl').innerHTML = list.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Nombre</th><th>DNI</th><th>Teléfono</th><th class="r">Equipos comprados</th></tr></thead><tbody>
+      ${list.map((x) => `<tr data-id="${x.id}" style="cursor:pointer"><td><b>${esc(x.name)}</b></td><td>${esc(x.dni || '—')}</td><td>${esc(x.phone || '—')}</td><td class="r">${x.devices_count}</td></tr>`).join('')}</tbody></table></div>` : empty('Todavía no hay vendedores. Se agregan solos cuando ingresás un equipo comprado a un particular.', 'users');
+    $$('tr[data-id]', el).forEach((tr) => tr.onclick = () => detail(tr.dataset.id));
+  };
+  const detail = async (id) => {
+    const x = await api.get(`/sellers/${id}`);
+    modal({ title: esc(x.name), size: 'wide', body: `<table class="kv">${[['DNI', x.dni], ['Teléfono', x.phone], ['Email', x.email], ['Dirección', x.address], ['Notas', x.notes]].filter(([, v]) => v).map(([k, v]) => `<tr><td class="muted">${k}</td><td>${esc(v)}</td></tr>`).join('')}</table>
+      <div class="section-t mt">Equipos que le compraste</div>${x.devices.length ? `<div class="list">${x.devices.map((d) => `<a class="li" href="#/equipos/${d.id}"><div class="grow"><div class="t1">${esc(`${d.brand} ${d.model}${d.storage ? ' ' + d.storage : ''}`)}</div><div class="t2">${esc(d.code)} · ${fdate(d.created_at)}${d.imei ? ' · IMEI ' + esc(d.imei) : ''}</div></div>${d.purchase_cost != null ? `<b>${money(d.purchase_cost)}</b>` : ''}</a>`).join('')}</div>` : '<p class="small muted">Ninguno.</p>'}`,
+    actions: [...(x.devices.length ? [] : [{ label: 'Borrar', cls: 'danger', onClick: async () => { if (!(await confirmBox('¿Borrar este vendedor?', { ok: 'Borrar', danger: true }))) return false; await api.del(`/sellers/${x.id}`); toast('Vendedor borrado'); load(); } }]),
+      { label: 'Cerrar' }, { label: `${icon('edit')} Editar`, cls: 'primary', onClick: () => { quickSeller('', () => load(), x); } }] });
+  };
+  $('#q').oninput = debounce(load, 250);
+  $('#ns').onclick = () => quickSeller('', () => load());
+  load().catch(fail);
 }

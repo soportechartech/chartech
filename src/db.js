@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runMigrations } from './migrations.js';
+import { runMigrations, syncDeviceCatalog } from './migrations.js';
+import * as deviceCatalog from './data/catalogo-equipos.js';
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = path.resolve(APP_DIR, process.env.DATA_DIR || 'data');
@@ -12,6 +13,9 @@ for (const d of [DATA_DIR, UPLOADS_DIR, BACKUP_DIR]) fs.mkdirSync(d, { recursive
 
 export const DB_FILE = path.join(DATA_DIR, 'chartech.db');
 export const db = new DatabaseSync(DB_FILE);
+// fold(texto): minúsculas y sin acentos, para buscar "modulo" y encontrar "Módulo"
+export const fold = (v) => (v == null ? '' : String(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
+db.function('fold', { deterministic: true }, fold);
 db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
 
 const norm = (v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v);
@@ -89,7 +93,12 @@ export const DEFAULT_SETTINGS = {
     'Los equipos no retirados dentro de los 90 días de avisada su finalización podrán considerarse abandonados.',
     'El cliente declara ser el propietario legítimo del equipo.',
   ].join('\n'),
-  checklist_items: ['Enciende', 'Pantalla / táctil', 'Cámara trasera', 'Cámara frontal', 'Face ID / Huella', 'Carga', 'Parlante / audio', 'Micrófono', 'Señal / SIM', 'WiFi / Bluetooth', 'Botones', 'Vibración'],
+  checklist_items: ['Enciende', 'Pantalla / táctil', 'Cámara trasera', 'Cámara frontal', 'Huella / desbloqueo facial', 'Carga', 'Parlante / audio', 'Micrófono', 'Señal / SIM', 'WiFi / Bluetooth', 'Botones', 'Vibración'],
+  // Checklist de ingreso según el tipo de equipo (el de celular es checklist_items)
+  checklist_items_tablet: ['Enciende', 'Pantalla / táctil', 'Cámaras', 'Carga', 'Parlantes / audio', 'Micrófono', 'WiFi / Bluetooth', 'Botones', 'Señal / SIM (si tiene)'],
+  checklist_items_notebook: ['Enciende', 'Pantalla / imagen', 'Teclado', 'Touchpad', 'Carga / cargador', 'Batería', 'WiFi', 'Puertos USB', 'Audio / parlantes', 'Cámara web', 'Bisagras', 'Disco / arranca el sistema'],
+  checklist_items_pc: ['Enciende', 'Da video', 'Arranca el sistema', 'Puertos USB', 'Audio', 'Red / WiFi', 'Coolers', 'Lectora (si tiene)'],
+  checklist_items_otro: ['Enciende', 'Carga', 'Botones', 'Estado general'],
   payment_methods: ['Efectivo', 'Transferencia', 'Mercado Pago', 'Tarjeta de débito', 'Tarjeta de crédito'],
   income_categories: ['Reparaciones', 'Venta de accesorios', 'Cobro cuenta corriente', 'Venta de equipos', 'Señas de equipos', 'Otros ingresos'],
   expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Compra de equipos', 'Comisiones de medios de pago', 'Devolución de señas', 'Otros gastos'],
@@ -125,7 +134,6 @@ const DEFAULT_SERVICES = [
 const DEFAULT_MODELS = {
   Samsung: ['Galaxy A05', 'Galaxy A06', 'Galaxy A15', 'Galaxy A16', 'Galaxy A25', 'Galaxy A35', 'Galaxy A55', 'Galaxy S23', 'Galaxy S24'],
   Motorola: ['Moto E14', 'Moto G05', 'Moto G24', 'Moto G34', 'Moto G54', 'Moto G85', 'Edge 50'],
-  Apple: ['iPhone 11', 'iPhone 12', 'iPhone 13', 'iPhone 14', 'iPhone 15', 'iPhone 16'],
   Xiaomi: ['Redmi 13C', 'Redmi 14C', 'Redmi Note 13', 'Redmi Note 14', 'Poco X6'],
 };
 
@@ -145,6 +153,8 @@ export function migrate() {
   }
   q.run("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')");
   // Migraciones versionadas (1.2+): cambios aditivos con copia de seguridad previa
-  return runMigrations(db, { backupDir: BACKUP_DIR, hadData });
+  const result = runMigrations(db, { backupDir: BACKUP_DIR, hadData });
+  syncDeviceCatalog(db, deviceCatalog);
+  return result;
 }
 export const migration = migrate();

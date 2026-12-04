@@ -1,6 +1,6 @@
 // Stock (repuestos y accesorios), ventas de mostrador, proveedores y compras
 import { Router } from 'express';
-import { q, tx } from '../db.js';
+import { q, tx, fold } from '../db.js';
 import { h, bad, num, str, money } from '../util.js';
 import { perm, can } from '../auth.js';
 import { cleanBarcode, internalCode } from '../barcode.js';
@@ -23,8 +23,19 @@ products.get('/', perm('stock.view'), h((req) => {
   if (req.query.kind) { where.push('p.kind=?'); p.push(req.query.kind); }
   if (req.query.category) { where.push('p.category=?'); p.push(req.query.category); }
   if (req.query.low) where.push('p.stock<=p.min_stock');
-  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.code,'') || ' ' || COALESCE(p.barcode,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
-  return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY p.name LIMIT 3000`, ...p);
+  // Cada palabra tiene que aparecer en algún lado (así "a15 modulo" encuentra "Módulo Samsung Galaxy A15")
+  const hay = "(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.code,'') || ' ' || COALESCE(p.barcode,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'') || ' ' || COALESCE(p.category,''))";
+  for (const t of fold(String(req.query.q || '').trim()).split(/\s+/).filter(Boolean).slice(0, 8)) { where.push(`fold(${hay}) LIKE ?`); p.push(`%${t}%`); }
+  // for=<modelo del equipo>: primero los repuestos compatibles con ese modelo
+  let order = 'p.name'; const op = [];
+  const fm = String(req.query.for || '').trim();
+  if (fm) {
+    const words = fm.split(/\s+/);
+    const keys = [fm, words.length > 1 && /\d/.test(words.slice(1).join(' ')) ? words.slice(1).join(' ') : null].filter(Boolean);
+    order = `(${keys.map(() => "fold(COALESCE(p.compatible,'') || ' ' || p.name) LIKE ?").join(' OR ')}) DESC, p.name`;
+    op.push(...keys.map((k) => `%${fold(k)}%`));
+  }
+  return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 3000`, ...p, ...op);
 }));
 products.get('/:id', perm('stock.view'), h((req) => {
   const pr = q.get('SELECT * FROM products WHERE id=?', req.params.id);

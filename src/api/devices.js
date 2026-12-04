@@ -9,6 +9,8 @@ import { q, tx, UPLOADS_DIR } from '../db.js';
 import { h, bad, num, str, getSettings, randToken } from '../util.js';
 import { perm, can, seesCosts } from '../auth.js';
 import { cleanBarcode, internalCode } from '../barcode.js';
+import { rememberDevice } from '../device-catalog.js';
+import { createSeller } from './sellers.js';
 
 const r = Router();
 export const TYPES = ['celular', 'notebook', 'pc', 'tablet', 'otro'];
@@ -95,11 +97,14 @@ r.get('/:id(\\d+)', perm('devices.view'), h((req) => {
     FROM device_costs k LEFT JOIN users u ON u.id=k.created_by LEFT JOIN products p ON p.id=k.product_id WHERE k.device_id=? ORDER BY k.id`, d.id);
   d.reservation = q.get(`SELECT r.*, c.name customer_name, c.phone customer_phone FROM device_reservations r JOIN customers c ON c.id=r.customer_id WHERE r.device_id=? AND r.status='activa'`, d.id) || null;
   d.supplier_name = d.supplier_id ? q.get('SELECT name FROM suppliers WHERE id=?', d.supplier_id)?.name : null;
-  d.seller_name = d.seller_customer_id ? q.get('SELECT name FROM customers WHERE id=?', d.seller_customer_id)?.name : null;
+  const sel = d.seller_id ? q.get('SELECT id, name, dni, phone FROM sellers WHERE id=?', d.seller_id) : null;
+  d.seller_name = sel ? sel.name : d.seller_customer_id ? q.get('SELECT name FROM customers WHERE id=?', d.seller_customer_id)?.name : null;
+  d.seller = sel;
   d.customer_name = d.customer_id ? q.get('SELECT name FROM customers WHERE id=?', d.customer_id)?.name : null;
   d.order_code = d.order_id ? q.get('SELECT code FROM orders WHERE id=?', d.order_id)?.code : null;
   d.warranty_days_effective = warrantyDays(d);
-  if (!can(req.user, 'devices.edit') && !can(req.user, 'devices.sell')) { delete d.seller_customer_id; d.seller_name = d.seller_name ? '(particular)' : null; }
+  if (!can(req.user, 'devices.edit') && !can(req.user, 'devices.sell')) { delete d.seller_customer_id; delete d.seller_id; d.seller = null; d.seller_name = d.seller_name ? '(particular)' : null; }
+  else if (!can(req.user, 'devices.edit')) d.seller = d.seller ? { id: d.seller.id, name: d.seller.name } : null;
   return d;
 }));
 
@@ -118,14 +123,22 @@ r.post('/', perm('devices.edit'), h((req) => {
     orderId = o.id;
   }
   if (origin === 'proveedor' && b.supplier_id && !q.get('SELECT id FROM suppliers WHERE id=?', b.supplier_id)) throw bad('Proveedor inexistente');
-  if (['particular', 'permuta'].includes(origin) && !b.seller_customer_id) throw bad('Elegí el cliente que vende o entrega el equipo');
+  // Particular: se elige de la agenda de Vendedores (o se crea en el momento). Permuta: es un cliente.
+  let sellerId = null;
+  if (origin === 'particular') {
+    if (b.seller_id) { if (!q.get('SELECT id FROM sellers WHERE id=?', b.seller_id)) throw bad('Vendedor inexistente'); sellerId = Number(b.seller_id); }
+    else if (b.seller && str(b.seller.name)) sellerId = null; // se crea dentro de la transacción
+    else throw bad('Indicá a quién le compraste el equipo (alcanza con el nombre)');
+  }
+  if (origin === 'permuta' && (!b.seller_customer_id || !q.get('SELECT id FROM customers WHERE id=?', b.seller_customer_id))) throw bad('Elegí el cliente que entrega el equipo en permuta');
   checkUnique(d);
   const paid = !!b.paid_now && cost > 0 && origin !== 'abandonado';
   const id = tx(() => {
+    if (origin === 'particular' && !sellerId) sellerId = createSeller(b.seller).id;
     const id = q.run(`INSERT INTO devices(type,condition,brand,model,color,storage,ram,battery_health,imei,imei2,serial,barcode,specs,includes,cosmetic,notes,public_description,price,warranty_days,published,
-        origin,supplier_id,seller_customer_id,order_id,status,public_token,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        origin,supplier_id,seller_customer_id,seller_id,order_id,status,public_token,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       d.type, d.condition, d.brand, d.model, d.color, d.storage, d.ram, d.battery_health, d.imei, d.imei2, d.serial, d.barcode, d.specs, d.includes, d.cosmetic, d.notes, d.public_description, d.price, d.warranty_days, d.published,
-      origin, origin === 'proveedor' ? b.supplier_id || null : null, ['particular', 'permuta'].includes(origin) ? b.seller_customer_id : null, orderId,
+      origin, origin === 'proveedor' ? b.supplier_id || null : null, origin === 'permuta' ? b.seller_customer_id : null, sellerId, orderId,
       b.status === 'disponible' ? 'disponible' : 'preparacion', randToken(16), req.user.id).lastInsertRowid;
     q.run('UPDATE devices SET code=? WHERE id=?', internalCode('device', id), id);
     const desc = { proveedor: 'Compra a proveedor', particular: 'Compra a particular', permuta: 'Tomado en permuta', abandonado: 'Equipo abandonado (sin costo de compra)' }[origin];
@@ -135,6 +148,7 @@ r.post('/', perm('devices.edit'), h((req) => {
     if (orderId) q.run("INSERT INTO order_events(order_id,type,message,user_id) VALUES(?,'note',?,?)", orderId, `Equipo abandonado pasado a venta como ${internalCode('device', id)}`, req.user.id);
     return id;
   });
+  rememberDevice({ imei: d.imei, type: d.type, brand: d.brand, model: d.model });
   return { id: Number(id), code: internalCode('device', id) };
 }));
 
@@ -146,6 +160,7 @@ r.put('/:id(\\d+)', perm('devices.edit'), h((req) => {
   checkUnique(d, cur.id);
   q.run(`UPDATE devices SET type=?,condition=?,brand=?,model=?,color=?,storage=?,ram=?,battery_health=?,imei=?,imei2=?,serial=?,barcode=?,specs=?,includes=?,cosmetic=?,notes=?,public_description=?,price=?,warranty_days=?,published=?,updated_at=datetime('now','localtime') WHERE id=?`,
     d.type, d.condition, d.brand, d.model, d.color, d.storage, d.ram, d.battery_health, d.imei, d.imei2, d.serial, d.barcode, d.specs, d.includes, d.cosmetic, d.notes, d.public_description, d.price, d.warranty_days, d.published, cur.id);
+  if (d.imei !== cur.imei || d.brand !== cur.brand || d.model !== cur.model) rememberDevice({ imei: d.imei, type: d.type, brand: d.brand, model: d.model });
   return { ok: true };
 }));
 

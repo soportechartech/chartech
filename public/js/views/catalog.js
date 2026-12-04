@@ -1,4 +1,5 @@
 import { state, can, api, $, $$, esc, icon, money, num, fdate, qs, toast, fail, modal, confirmBox, formData, opts, empty, loading, pageHead, debounce, waUrl, fill, copyText } from '../lib.js';
+import { attachDevicePicker } from '../device-picker.js';
 import { productSearch } from './widgets.js';
 
 const modelPicker = (models, sel) => {
@@ -152,7 +153,7 @@ export async function prices(el, _, query) {
     },
     async modelos() {
       const list = await api.get('/catalog/models');
-      $('#pc').innerHTML = `<div class="card"><div class="card-h"><div class="search" style="max-width:320px">${icon('search')}<input id="mq" placeholder="Filtrar…"></div>${can('orders') ? `<form class="row" id="nm"><input name="brand" placeholder="Marca" list="dlb" style="width:150px"><datalist id="dlb">${[...new Set(list.map((m) => m.brand))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist><input name="model" placeholder="Modelo" style="width:170px"><button class="btn primary">${icon('plus')} Agregar</button></form>` : ''}</div><div id="ml"></div></div>`;
+      $('#pc').innerHTML = `<div class="card"><div class="card-h"><div class="search" style="max-width:320px">${icon('search')}<input id="mq" placeholder="Filtrar…"></div>${can('orders') ? `<form class="row" id="nm"><input name="brand" placeholder="Marca" list="dlb" style="width:150px"><datalist id="dlb">${[...new Set(list.map((m) => m.brand))].map((b) => `<option value="${esc(b)}">`).join('')}</datalist><input name="model" placeholder="Modelo (escribí y elegí)" style="width:200px"><button class="btn primary">${icon('plus')} Agregar</button></form>` : ''}</div><div id="ml"></div></div>`;
       const draw = () => {
         const t = $('#mq').value.trim().toLowerCase();
         const rows = list.filter((m) => `${m.brand} ${m.model}`.toLowerCase().includes(t));
@@ -160,6 +161,7 @@ export async function prices(el, _, query) {
         $$('[data-dm]').forEach((b) => b.onclick = async () => { if (await confirmBox('¿Borrar este modelo y sus precios?', { ok: 'Borrar', danger: true })) { await api.del(`/catalog/models/${b.dataset.dm}`).catch(fail); views.modelos(); } });
       };
       $('#mq').oninput = draw; draw();
+      if ($('#nm')) attachDevicePicker({ brand: $('#nm [name=brand]'), model: $('#nm [name=model]'), type: () => '' });
       if ($('#nm')) $('#nm').onsubmit = async (e) => { e.preventDefault(); try { await api.post('/catalog/models', formData(e.target)); toast('Modelo agregado'); views.modelos(); } catch (err) { fail(err); } };
     },
     async servicios() {

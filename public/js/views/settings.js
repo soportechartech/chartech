@@ -1,5 +1,6 @@
-import { state, can, api, $, $$, esc, icon, fdatetime, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, fdatetime, debounce, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, qs } from '../lib.js';
 import { refreshAiTop, openAssistant } from '../ai.js';
+import { DEVICE_TYPES, typeLabel, resetDeviceQuick } from '../device-picker.js';
 
 const KINDS = [['open', 'En proceso'], ['budget', 'Presupuesto enviado'], ['waiting', 'En espera'], ['repair', 'En reparación (al aprobar presupuesto)'], ['ready', 'Listo para retirar'], ['delivered', 'Entregado (cierra la orden)'], ['cancelled', 'Sin reparación / cancelado']];
 const VARS = '{cliente} {cliente_completo} {equipo} {codigo} {estado} {total} {saldo} {pagado} {items} {link} {negocio} {direccion} {horario} {telefono} {validez} {garantia}';
@@ -9,7 +10,7 @@ const toList = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Bo
 
 export async function settings(el, _, query) {
   let tab = query.tab || 'negocio';
-  el.innerHTML = pageHead('Configuración', 'Datos del negocio, mensajes, estados, usuarios y respaldos') + `<div class="tabs">${[['negocio', 'Negocio'], ['mensajes', 'Mensajes'], ['estados', 'Estados de reparación'], ['listas', 'Listas'], ['email', 'Email'], ['ia', 'Inteligencia artificial'], ['usuarios', 'Usuarios'], ['respaldos', 'Respaldos']].map(([k, l]) => `<a data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="sc">${loading()}</div>`;
+  el.innerHTML = pageHead('Configuración', 'Datos del negocio, mensajes, estados, usuarios y respaldos') + `<div class="tabs">${[['negocio', 'Negocio'], ['mensajes', 'Mensajes'], ['estados', 'Estados de reparación'], ['listas', 'Listas'], ['catalogo', 'Marcas y modelos'], ['email', 'Email'], ['ia', 'Inteligencia artificial'], ['usuarios', 'Usuarios'], ['respaldos', 'Respaldos']].map(([k, l]) => `<a data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="sc">${loading()}</div>`;
   let s = await api.get('/settings');
   const saveBtn = '<div class="mt"><button class="btn primary" id="sv">' + icon('check') + ' Guardar cambios</button></div>';
   const bindSave = (collect) => { $('#sv').onclick = async () => { try { await api.put('/settings', collect()); s = await api.get('/settings'); await refreshMe(); toast('Configuración guardada'); } catch (e) { fail(e); } }; };
@@ -57,11 +58,68 @@ export async function settings(el, _, query) {
       $$('[data-rm]').forEach((b) => b.onclick = async () => { if (await confirmBox('¿Borrar este estado?', { ok: 'Borrar', danger: true })) { try { await api.del(`/statuses/${b.dataset.rm}`); await refreshMe(); views.estados(); } catch (e) { fail(e); } } });
       $('#ns').onclick = async () => { await api.post('/statuses', { name: 'Nuevo estado', color: '#7C3AED', kind: 'open' }).catch(fail); await refreshMe(); views.estados(); };
     },
-    listas() {
+    async listas() {
       const l = (k, label) => `<label class="f">${label}<textarea name="${k}" style="min-height:150px">${esc(lines(s[k]))}</textarea></label>`;
-      $('#sc').innerHTML = `<div class="card"><div class="card-b"><div class="small muted mb">Un elemento por línea.</div><form class="fg c3" id="f">${l('checklist_items', 'Checklist de ingreso')}${l('payment_methods', 'Medios de pago')}${l('variants', 'Variantes / calidades de repuesto')}
-        ${l('part_categories', 'Categorías de repuestos')}${l('accessory_categories', 'Categorías de accesorios')}${l('income_categories', 'Categorías de ingresos')}${l('expense_categories', 'Categorías de gastos')}</form></div></div>${saveBtn}`;
-      bindSave(() => Object.fromEntries(Object.entries(formData($('#f'))).map(([k, v]) => [k, toList(v)])));
+      $('#sc').innerHTML = `<div class="card"><div class="card-b"><div class="small muted mb">Un elemento por línea.</div><form class="fg c3" id="f">${l('payment_methods', 'Medios de pago')}${l('variants', 'Variantes / calidades de repuesto')}
+        ${l('part_categories', 'Categorías de repuestos')}${l('accessory_categories', 'Categorías de accesorios')}${l('income_categories', 'Categorías de ingresos')}${l('expense_categories', 'Categorías de gastos')}</form></div></div>
+        <div class="card mt"><div class="card-h"><h3>Checklist de ingreso por tipo de equipo</h3><span class="small muted">Lo que se prueba al recibir el equipo</span></div><div class="card-b"><form class="fg c3" id="fck">
+          ${l('checklist_items', 'Celular')}${l('checklist_items_tablet', 'Tablet')}${l('checklist_items_notebook', 'Notebook / netbook')}${l('checklist_items_pc', 'PC / All in one')}${l('checklist_items_otro', 'Otro')}</form></div></div>
+        <div class="card mt"><div class="card-h"><h3>Botones rápidos al recibir equipos</h3><span class="small muted">Fallas, accesorios y colores que se marcan con un toque</span></div><div class="card-b" id="fq">${loading()}</div></div>${saveBtn}`;
+      const qk = await api.get('/catalog/device-quick').catch(() => null);
+      const ql = (k, label, list) => `<label class="f">${label}<textarea name="${k}" style="min-height:150px">${esc(lines(list || []))}</textarea></label>`;
+      $('#fq').innerHTML = qk ? `<form class="fg c3" id="fqf">${ql('quick_colors', 'Colores', qk.colors)}
+        ${DEVICE_TYPES.filter(([t]) => qk.problems?.[t]).map(([t]) => ql(`quick_problems_${t}`, `Fallas comunes · ${typeLabel(t)}`, qk.problems[t])).join('')}
+        ${DEVICE_TYPES.filter(([t]) => qk.accessories?.[t]).map(([t]) => ql(`quick_accessories_${t}`, `Accesorios que deja · ${typeLabel(t)}`, qk.accessories[t])).join('')}</form><div class="small muted mt-s">Si dejás una lista vacía se usa la de fábrica.</div>` : '<div class="muted">No se pudieron cargar.</div>';
+      bindSave(() => {
+        const out = Object.fromEntries([...Object.entries(formData($('#f'))), ...Object.entries(formData($('#fck')))].map(([k, v]) => [k, toList(v)]));
+        if ($('#fqf')) Object.assign(out, Object.fromEntries(Object.entries(formData($('#fqf'))).map(([k, v]) => [k, toList(v)])));
+        resetDeviceQuick();
+        return out;
+      });
+    },
+    async catalogo() {
+      const edit = can('settings');
+      $('#sc').innerHTML = `<div class="card"><div class="card-h"><div class="row wrap" style="gap:6px">
+          <select id="ct" style="width:auto">${opts(DEVICE_TYPES, '', { empty: 'Todos los tipos' })}</select>
+          <select id="cb" style="width:auto"><option value="">Todas las marcas</option></select>
+          <div class="search" style="max-width:260px">${icon('search')}<input id="cq" placeholder="Buscar modelo, código (SM-A155M)…"></div>
+          <label class="check small"><input type="checkbox" id="ch"> Ver ocultos</label></div>
+          ${edit ? `<button class="btn primary" id="cn">${icon('plus')} Agregar modelo</button>` : ''}</div>
+        <div class="card-b"><div class="small muted mb">Lista de marcas y modelos que aparece al recibir equipos, cargar repuestos y equipos en venta. Los más usados en el taller salen primero. Los de fábrica se ocultan (no se borran); los agregados por el taller se borran.</div><div id="cl">${loading()}</div></div></div>`;
+      const loadBrands = async () => {
+        const bs = await api.get('/catalog/device-brands' + ($('#ct').value ? `?type=${$('#ct').value}` : '')).catch(() => []);
+        const cur = $('#cb').value;
+        $('#cb').innerHTML = `<option value="">Todas las marcas</option>${bs.map((b) => `<option value="${esc(b.brand)}" ${b.brand === cur ? 'selected' : ''}>${esc(b.brand)} (${b.n})</option>`).join('')}`;
+      };
+      const form = (d = { type: $('#ct').value || 'celular', brand: $('#cb').value }) => modal({ title: d.id ? 'Editar modelo' : 'Agregar modelo', body: `<form class="fg c2" id="cf">
+          <label class="f">Tipo<select name="type">${opts(DEVICE_TYPES, d.type)}</select></label><label class="f">Marca<input name="brand" value="${esc(d.brand || '')}" required></label>
+          <label class="f spanall">Modelo<input name="model" value="${esc(d.model || '')}" required placeholder="Ej: Galaxy A15"></label>
+          <label class="f spanall">Otros nombres o códigos<input name="aliases" value="${esc(d.aliases || '')}" placeholder="Ej: SM-A155M, A15 4G"><small>Sirven para encontrarlo escribiendo el código de la etiqueta</small></label></form>`,
+        actions: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async (m) => {
+          const b = formData($('#cf', m));
+          if (d.id) await api.put(`/catalog/devices/${d.id}`, b); else await api.post('/catalog/devices', b);
+          toast('Modelo guardado'); loadBrands(); draw();
+        } }] });
+      let rows = [];
+      const draw = debounce(async () => {
+        rows = await api.get('/catalog/devices' + qs({ limit: 300, type: $('#ct').value, brand: $('#cb').value, q: $('#cq').value.trim(), hidden: $('#ch').checked ? 1 : '' })).catch((e) => { fail(e); return []; });
+        $('#cl').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Tipo</th><th>Marca</th><th>Modelo</th><th>Otros nombres</th><th class="c">Usos</th><th>Origen</th><th></th></tr></thead><tbody>${rows.map((d) => `<tr class="${d.hidden ? 'faint' : ''}">
+            <td>${esc(typeLabel(d.type))}</td><td>${esc(d.brand)}</td><td><b>${esc(d.model)}</b>${d.hidden ? ' <span class="badge">Oculto</span>' : ''}</td><td class="small muted">${esc(d.aliases || '')}</td><td class="c">${d.uses || ''}</td>
+            <td>${d.source === 'base' ? '<span class="small muted">De fábrica</span>' : '<span class="badge ok">Del taller</span>'}</td>
+            <td class="r" style="white-space:nowrap">${edit ? `<button class="btn sm ghost icon" data-e="${d.id}" title="Editar">${icon('edit', 14)}</button>${d.hidden ? `<button class="btn sm ghost" data-sh="${d.id}">Mostrar</button>` : `<button class="btn sm ghost icon" data-x="${d.id}" title="${d.source === 'base' ? 'Ocultar' : 'Borrar'}">${icon('trash', 14)}</button>`}` : ''}</td></tr>`).join('')}</tbody></table></div>
+            ${rows.length >= 300 ? '<div class="small muted mt-s">Se muestran los primeros 300. Filtrá por marca o buscá para ver el resto.</div>' : ''}` : empty('No hay modelos con ese filtro', 'phone');
+        $$('[data-e]', $('#cl')).forEach((b) => b.onclick = () => form(rows.find((x) => String(x.id) === b.dataset.e)));
+        $$('[data-sh]', $('#cl')).forEach((b) => b.onclick = async () => { await api.put(`/catalog/devices/${b.dataset.sh}`, { hidden: 0 }).catch(fail); draw(); });
+        $$('[data-x]', $('#cl')).forEach((b) => b.onclick = async () => {
+          const d = rows.find((x) => String(x.id) === b.dataset.x);
+          if (!await confirmBox(d.source === 'base' ? `¿Ocultar ${d.brand} ${d.model} de la lista?` : `¿Borrar ${d.brand} ${d.model}?`, { ok: d.source === 'base' ? 'Ocultar' : 'Borrar', danger: true })) return;
+          await api.del(`/catalog/devices/${d.id}`).catch(fail); draw();
+        });
+      }, 200);
+      $('#ct').onchange = async () => { $('#cb').value = ''; await loadBrands(); draw(); };
+      $('#cb').onchange = draw; $('#cq').oninput = draw; $('#ch').onchange = draw;
+      if ($('#cn')) $('#cn').onclick = () => form();
+      await loadBrands(); draw();
     },
     email() {
       $('#sc').innerHTML = `<div class="grid g2"><div class="card"><div class="card-h"><h3>Servidor de correo (SMTP)</h3>${s.email_ok ? '<span class="badge ok">Configurado</span>' : '<span class="badge warn">Sin configurar</span>'}</div><div class="card-b">${s.smtp_env ? '<div class="small muted mb">🔒 Hay datos SMTP definidos en <b>config.env</b> del servidor: tienen prioridad sobre los de este formulario.</div>' : ''}<form class="fg c2" id="f">
@@ -95,14 +153,30 @@ export async function settings(el, _, query) {
       const u = await api.get('/ai/usage');
       const fmt = (n) => Number(n || 0).toLocaleString('es-AR');
       const FEAT = { chat: 'Asistente (chat)', diagnostico: 'Diagnóstico de órdenes', mensaje: 'Mejorar mensajes', prueba: 'Pruebas de conexión' };
-      const known = u.models.some(([k]) => k === s.ai_model);
+      const PROV = Object.fromEntries(u.providers.map((p) => [p.id, p]));
+      const detect = (k) => (/^AIza/.test(k) ? 'gemini' : /^sk-ant-/.test(k) ? 'anthropic' : /^sk-or-/.test(k) ? 'openrouter' : /^sk-/.test(k) ? 'openai' : null);
       const hasKey = !!s.ai_api_key || s.ai_key_env;
+      let provider = PROV[s.ai_provider] ? s.ai_provider : 'gemini';
+      let models = []; let loadedFor = null;
+      const help = (p) => `<ol style="margin:0;padding-left:18px;line-height:1.8">
+          <li>Entrá a <a href="${PROV[p].keyUrl}" target="_blank" rel="noopener"><b>${esc(PROV[p].keyUrl.replace(/^https:\/\//, ''))}</b></a> e iniciá sesión.</li>
+          <li>Creá una clave nueva (<b>Create API key</b> / <b>Crear clave</b>) y copiala.</li>
+          <li>Pegala en <b>Clave de API</b>: el sistema reconoce la empresa y te muestra sus modelos.</li>
+          <li>Elegí el modelo, si querés uno de respaldo, tocá <b>Guardar</b> y después <b>Probar conexión</b>.</li></ol>
+          <p class="muted" style="margin-bottom:0">${p === 'gemini' ? 'Gemini tiene plan gratis con límite por minuto y por día. Si algún día no alcanza, se activa la facturación y se paga por uso.' : p === 'openrouter' ? 'OpenRouter da acceso a modelos de muchas empresas con una sola clave. Los marcados como GRATIS no cobran, pero suelen tener límites bajos.' : 'Esta empresa cobra por uso: cargá crédito en su página antes de usarla.'}</p>`;
       $('#sc').innerHTML = `<div class="grid g2"><div class="stack">
-        <div class="card"><div class="card-h"><h3>${icon('sparkle')} Conexión con Google Gemini</h3>${hasKey ? (s.ai_enabled !== false ? '<span class="badge ok">Conectada</span>' : '<span class="badge warn">Desactivada</span>') : '<span class="badge warn">Sin configurar</span>'}</div><div class="card-b"><form class="fg" id="f" onsubmit="return false">
-          ${s.ai_key_env ? `<div class="notice">${icon('info')}<div>La clave está cargada en <code>config.env</code> (GEMINI_API_KEY) y tiene prioridad sobre la de esta pantalla.</div></div>` : `
-          <label class="f">Clave de API de Gemini<div class="row"><input id="ak" type="password" autocomplete="off" placeholder="${s.ai_api_key ? '•••••••• guardada — escribí una nueva para cambiarla' : 'Pegá acá la clave (empieza con AIza…)'}">${s.ai_api_key ? `<button type="button" class="btn ghost" id="akx" title="Borrar la clave">${icon('trash', 15)}</button>` : ''}</div></label>`}
-          <label class="f">Modelo<select id="am">${u.models.map(([k, l]) => `<option value="${k}" ${(s.ai_model || u.models[0][0]) === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}<option value="__otro" ${s.ai_model && !known ? 'selected' : ''}>Otro (escribir el nombre)…</option></select></label>
-          <label class="f" id="amo-w" ${s.ai_model && !known ? '' : 'hidden'}>Nombre del modelo<input id="amo" value="${esc(known ? '' : s.ai_model || '')}" placeholder="ej: gemini-3.8-flash"></label>
+        <div class="card"><div class="card-h"><h3>${icon('sparkle')} Conexión con la IA</h3>${hasKey ? (s.ai_enabled !== false ? '<span class="badge ok">Conectada</span>' : '<span class="badge warn">Desactivada</span>') : '<span class="badge warn">Sin configurar</span>'}</div><div class="card-b"><form class="fg" id="f" onsubmit="return false">
+          ${s.ai_key_env ? `<div class="notice">${icon('info')}<div>La clave está cargada en <code>config.env</code> (AI_API_KEY o GEMINI_API_KEY) y tiene prioridad sobre la de esta pantalla.</div></div>` : ''}
+          <label class="f">Empresa de IA<select id="apv">${u.providers.map((p) => `<option value="${p.id}" ${p.id === provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
+          ${s.ai_key_env ? '' : `<label class="f">Clave de API<div class="row"><input id="ak" type="password" autocomplete="off" placeholder="${s.ai_api_key ? '•••••••• guardada — pegá una nueva para cambiarla' : 'Pegá acá la clave'}">${s.ai_api_key ? `<button type="button" class="btn ghost" id="akx" title="Borrar la clave">${icon('trash', 15)}</button>` : ''}</div><small id="akh">${esc(PROV[provider].keyHint)}</small></label>`}
+          <div class="row"><button type="button" class="btn sm" id="alm">${icon('refresh', 14)} Ver modelos disponibles</button><span class="small muted" id="alr"></span></div>
+          <div id="amw">
+            <input id="amf" placeholder="Filtrar modelos (ej: flash, mini, sonnet, gratis)…" hidden>
+            <label class="f">Modelo principal<select id="am"></select></label>
+            <label class="f" id="amo-w" hidden>Nombre del modelo<input id="amo" placeholder="nombre exacto del modelo"></label>
+            <label class="f">Modelo de respaldo <small class="muted">(se usa solo si el principal falla o está saturado)</small><select id="af"></select></label>
+            <div class="small muted" id="amc"></div>
+          </div>
           <label class="check"><input type="checkbox" id="aen" ${s.ai_enabled !== false ? 'checked' : ''}> Inteligencia artificial activada</label>
           <div class="section-t mt-s">Quién puede usarla <small class="muted">(el administrador siempre puede)</small></div>
           <div class="row wrap"><label class="check"><input type="checkbox" data-role="tecnico" ${(s.ai_roles || []).includes('tecnico') ? 'checked' : ''}> Técnicos</label><label class="check"><input type="checkbox" data-role="mostrador" ${(s.ai_roles || []).includes('mostrador') ? 'checked' : ''}> Mostrador</label></div>
@@ -112,27 +186,70 @@ export async function settings(el, _, query) {
           <div class="row mt"><button class="btn primary" id="sv">${icon('check')} Guardar</button><button class="btn" id="at">${icon('sparkle')} Probar conexión</button><span class="small muted" id="atr"></span></div></div></div>
         <div class="card"><div class="card-h"><h3>Instrucciones para el asistente</h3></div><div class="card-b">
           <p class="small muted" style="margin-top:0">Contale cómo trabajás: el asistente lo va a tener en cuenta en cada respuesta.</p>
-          <textarea id="ain" style="min-height:150px" placeholder="Ej:&#10;- Los módulos los compramos a Distribuidora X; preferimos OLED antes que Incell.&#10;- Garantía de 90 días en módulos y 30 en baterías. No cubre golpes ni humedad.&#10;- No reparamos placas de iPhone: las derivamos.&#10;- Horario: lunes a viernes de 10 a 19 y sábados de 10 a 14.&#10;- Tono cercano, con emojis moderados.">${esc(s.ai_instructions || '')}</textarea></div></div>
+          <textarea id="ain" style="min-height:150px" placeholder="Ej:&#10;- Trabajamos solo Android: Samsung, Motorola y Xiaomi.&#10;- Los módulos los compramos a Distribuidora X; preferimos OLED antes que Incell.&#10;- Garantía de 90 días en módulos y 30 en baterías. No cubre golpes ni humedad.&#10;- Horario: lunes a viernes de 10 a 19 y sábados de 10 a 14.&#10;- Tono cercano, con emojis moderados.">${esc(s.ai_instructions || '')}</textarea></div></div>
       </div><div class="stack">
-        <div class="card"><div class="card-h"><h3>Cómo obtener la clave (gratis)</h3></div><div class="card-b small"><ol style="margin:0;padding-left:18px;line-height:1.8">
-          <li>Entrá a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener"><b>aistudio.google.com/apikey</b></a> con tu cuenta de Google.</li>
-          <li>Aceptá los términos y tocá <b>Create API key</b> (crear clave).</li><li>Copiá la clave, pegala en <b>Clave de API de Gemini</b> y tocá <b>Guardar</b>.</li><li>Tocá <b>Probar conexión</b>. Listo: aparece el botón <b>Asistente IA</b> arriba.</li></ol>
-          <p class="muted">El plan gratis tiene un límite de consultas por minuto y por día, de sobra para un local. Si algún día no alcanza, se activa la facturación en la misma página y se paga por uso.</p></div></div>
+        <div class="card"><div class="card-h"><h3>Cómo obtener la clave</h3></div><div class="card-b small" id="ahelp">${help(provider)}</div></div>
         <div class="card"><div class="card-h"><h3>Privacidad</h3></div><div class="card-b small" style="line-height:1.7">
           <p style="margin-top:0">El asistente solo puede <b>leer</b> datos: no modifica órdenes, stock ni caja sin que vos toques un botón.</p>
-          <p><b>Nunca se envían a Google</b> los teléfonos, emails, DNI, direcciones ni claves de desbloqueo de tus clientes.</p>
-          <p class="muted" style="margin-bottom:0">En el plan gratis, Google puede usar las consultas para mejorar sus productos. Con la facturación activada (plan pago), no las usa.</p></div></div>
+          <p><b>Nunca se envían a la empresa de IA</b> los teléfonos, emails, DNI, direcciones ni claves de desbloqueo de tus clientes.</p>
+          <p class="muted" style="margin-bottom:0">La clave se guarda cifrada en esta instalación. Algunas empresas pueden usar las consultas de los planes gratis para mejorar sus productos: revisá sus condiciones.</p></div></div>
         <div class="card"><div class="card-h"><h3>Uso este mes</h3><span class="small muted">Hoy: ${fmt(u.today.consultas)} consultas</span></div><div class="card-b">
-          <div class="grid g2"><div><div class="small muted">Consultas a Gemini</div><div class="kpi-v" style="font-size:22px;font-weight:700">${fmt(u.month.consultas)}</div></div><div><div class="small muted">Tokens (entrada / salida)</div><div style="font-size:15px;font-weight:600;margin-top:4px">${fmt(u.month.tokens_in)} / ${fmt(u.month.tokens_out)}</div></div></div>
+          <div class="grid g2"><div><div class="small muted">Consultas a la IA</div><div class="kpi-v" style="font-size:22px;font-weight:700">${fmt(u.month.consultas)}</div></div><div><div class="small muted">Tokens (entrada / salida)</div><div style="font-size:15px;font-weight:600;margin-top:4px">${fmt(u.month.tokens_in)} / ${fmt(u.month.tokens_out)}</div></div></div>
           ${u.byFeature.length ? `<div class="list mt">${u.byFeature.map((f) => `<div class="li"><div class="grow">${esc(FEAT[f.feature] || f.feature)}</div><b>${fmt(f.n)}</b></div>`).join('')}</div>` : '<p class="small muted">Todavía no se usó este mes.</p>'}
           ${u.byUser.length ? `<div class="small muted mt">Por usuario: ${u.byUser.map((x) => `${esc(x.name)} (${fmt(x.n)})`).join(' · ')}</div>` : ''}</div></div>
+        ${u.errors?.length ? `<div class="card"><div class="card-h"><h3>Últimos errores de la IA</h3></div><div class="list">${u.errors.map((e) => `<div class="li"><div class="grow"><div class="t1 small">${esc(e.error)}</div><div class="t2">${fdatetime(e.created_at)} · ${esc(e.provider || '')} ${esc(e.model || '')} · ${esc(FEAT[e.feature] || e.feature || '')}</div></div></div>`).join('')}</div></div>` : ''}
       </div></div>`;
-      $('#am').onchange = () => { $('#amo-w').hidden = $('#am').value !== '__otro'; };
+      const caps = (m) => [m.vision ? '👁 ve fotos' : '', m.tools ? '🔧 consulta tus datos' : '', m.free ? 'gratis' : ''].filter(Boolean).join(' · ');
+      const optList = (sel, { withNone } = {}) => {
+        const t = $('#amf').value.trim().toLowerCase();
+        const list = models.filter((m) => !t || `${m.id} ${m.label}`.toLowerCase().includes(t) || m.id === sel);
+        if (sel && !models.some((m) => m.id === sel)) list.unshift({ id: sel, label: `${sel} (actual)` });
+        return (withNone ? `<option value="">Sin respaldo</option>` : '') + list.map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.label)}${m.label !== m.id ? ` — ${esc(m.id)}` : ''}${caps(m) ? ` · ${caps(m)}` : ''}</option>`).join('')
+          + (withNone ? '' : `<option value="__otro">Otro (escribir el nombre)…</option>`);
+      };
+      const drawCaps = () => {
+        const m = models.find((x) => x.id === $('#am').value);
+        $('#amc').innerHTML = m ? `${caps(m) || 'Solo texto'}${m.tools === false ? ' · <span class="danger-t">Este modelo no puede consultar los datos del sistema: el chat responde solo con conocimiento general.</span>' : ''}${m.vision === false ? ' · <span class="warn-t">No analiza fotos.</span>' : ''}` : '';
+      };
+      const drawModels = (selMain = s.ai_model, selFb = s.ai_fallback_model) => {
+        $('#amf').hidden = models.length < 15;
+        $('#am').innerHTML = optList(selMain); $('#af').innerHTML = optList(selFb, { withNone: true });
+        if (!selMain && models[0]) $('#am').value = models[0].id;
+        $('#amo-w').hidden = $('#am').value !== '__otro'; drawCaps();
+      };
+      const loadModels = async (key) => {
+        $('#alr').textContent = 'Buscando modelos…';
+        try {
+          const r = await api.post('/ai/models', { provider, ...(key ? { key } : {}) });
+          models = r.models; loadedFor = provider;
+          const keep = models.some((m) => m.id === s.ai_model) && provider === s.ai_provider;
+          drawModels(keep ? s.ai_model : models[0]?.id, provider === s.ai_provider ? s.ai_fallback_model : '');
+          $('#alr').innerHTML = `<span style="color:var(--ok)">${icon('check', 13)} ${models.length} modelos de ${esc(PROV[provider].short)}</span>`;
+        } catch (e) { $('#alr').innerHTML = `<span style="color:var(--danger)">${esc(e.message)}</span>`; }
+      };
+      const setProvider = (p) => {
+        if (p === provider) return;
+        provider = p; $('#apv').value = p; models = []; loadedFor = null;
+        if ($('#akh')) $('#akh').textContent = PROV[p].keyHint; $('#ahelp').innerHTML = help(p);
+        drawModels(p === s.ai_provider ? s.ai_model : '', p === s.ai_provider ? s.ai_fallback_model : '');
+      };
+      drawModels();
+      $('#apv').onchange = () => { setProvider($('#apv').value); const k = $('#ak')?.value.trim(); if (k || (provider === s.ai_provider && hasKey)) loadModels(k); };
+      $('#amf').oninput = () => drawModels($('#am').value, $('#af').value);
+      $('#am').onchange = () => { $('#amo-w').hidden = $('#am').value !== '__otro'; drawCaps(); };
+      $('#alm').onclick = () => loadModels($('#ak')?.value.trim());
+      if ($('#ak')) $('#ak').oninput = debounce(() => { const k = $('#ak').value.trim(); if (k.length < 20) return; const d = detect(k); if (d) setProvider(d); loadModels(k); }, 500);
+      if (hasKey) loadModels();
       const collect = () => {
-        const d = { ai_enabled: $('#aen').checked, ai_photos: $('#aph').checked, ai_instructions: $('#ain').value,
+        const model = $('#am').value === '__otro' ? $('#amo').value.trim() : $('#am').value;
+        const info = models.find((m) => m.id === model);
+        const d = { ai_provider: provider, ai_enabled: $('#aen').checked, ai_photos: $('#aph').checked, ai_instructions: $('#ain').value,
           ai_roles: $$('[data-role]').filter((x) => x.checked).map((x) => x.dataset.role),
-          ai_model: $('#am').value === '__otro' ? $('#amo').value.trim() : $('#am').value };
+          ai_model: model, ai_fallback_model: $('#af').value === model ? '' : $('#af').value,
+          ai_model_caps: info ? { model, vision: !!info.vision, tools: !!info.tools } : null };
         const k = $('#ak')?.value.trim(); if (k) d.ai_api_key = k;
+        if (provider !== s.ai_provider && !k && !s.ai_key_env) throw new Error('Pegá la clave de API de la empresa elegida');
+        if (!d.ai_model) throw new Error('Elegí el modelo (tocá “Ver modelos disponibles”)');
         return d;
       };
       const save = async () => { await api.put('/settings', collect()); s = await api.get('/settings'); await refreshMe(); };
@@ -140,7 +257,7 @@ export async function settings(el, _, query) {
       if ($('#akx')) $('#akx').onclick = async () => { try { await api.put('/settings', { ai_api_key: '' }); s = await api.get('/settings'); await refreshMe(); toast('Clave borrada'); views.ia(); } catch (e) { fail(e); } };
       $('#at').onclick = async (e) => {
         const b = e.currentTarget; b.disabled = true; $('#atr').textContent = 'Probando…';
-        try { await save(); const r = await api.post('/ai/test'); $('#atr').innerHTML = `<span style="color:var(--ok)">${icon('check', 14)} Conectado con ${esc(r.model)} (${(r.ms / 1000).toFixed(1)} s)</span>`; toast('¡Gemini conectado!'); }
+        try { await save(); const r = await api.post('/ai/test'); $('#atr').innerHTML = `<span style="color:var(--ok)">${icon('check', 14)} Conectado con ${esc(r.provider)} · ${esc(r.model)}${r.fallback_used ? ' (respaldo)' : ''} (${(r.ms / 1000).toFixed(1)} s)</span>`; toast('¡IA conectada!'); }
         catch (err) { $('#atr').innerHTML = `<span style="color:var(--danger)">${esc(err.message)}</span>`; }
         finally { b.disabled = false; }
       };
