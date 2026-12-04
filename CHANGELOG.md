@@ -1,5 +1,20 @@
 # Cambios
 
+## 1.2.1 — diciembre 2026
+- **Arreglo de las listas de marca y modelo que quedaban abiertas en el celular** (órdenes, equipos en venta, repuestos y buscadores de cliente): una búsqueda que terminaba tarde volvía a abrir la lista después de elegir. Ahora se descartan las búsquedas viejas, la lista solo aparece si el campo sigue activo y tocar afuera la cierra.
+- **Arreglo del asistente de IA que respondía con `<tool_call>…`** (modelos de OpenRouter): se piden a OpenRouter solo servidores que soportan herramientas, las llamadas escritas como texto se recuperan o se descartan, se evita consultar todas las herramientas juntas (máximo 4 por paso y 8 por consulta) y la respuesta final siempre es texto limpio. Si el modelo no admite herramientas, responde igual sin consultar datos.
+- **Inicio de sesión:** además del límite por IP, ahora hay un límite por usuario (10 intentos → 15 minutos) que no se puede saltear falseando la IP detrás de Tailscale Funnel o Cloudflare.
+- **Precios en órdenes:** el técnico solo puede cargar precios de la lista, el precio del repuesto o $0 (a cotizar); no puede cambiar precios cargados ni quitar ítems de un presupuesto ya enviado. Mostrador y administración sí (nuevo permiso `orders.prices`).
+- **Stock:** no se puede usar en una orden ni vender más stock del que hay.
+- **Pagos:** no se puede cobrar más que el saldo de la orden (la seña antes de presupuestar sigue permitida).
+- **Ventas:** sin precios negativos ni descuentos mayores al subtotal.
+- **Claves de desbloqueo cifradas** en la base (las existentes se cifran solas al actualizar) y visibles solo en el detalle de la orden, no en listados ni búsquedas.
+- **Primera cuenta:** el administrador inicial solo se puede crear desde la PC o la red del local, no desde internet (para casos especiales: `ALLOW_REMOTE_SETUP=1`).
+- **Presupuestos vencidos:** pasados los días de validez, el cliente ya no puede aprobarlo desde el link; se le pide que escriba para actualizarlo.
+- **Fotos internas protegidas:** sin iniciar sesión solo se ven las fotos públicas de las órdenes y las de equipos en venta.
+- El generador de QR solo funciona para usuarios del sistema o para links del propio negocio.
+- Encabezados de seguridad: Content-Security-Policy, Permissions-Policy y HSTS (con HTTPS).
+
 ## 1.2.0 — diciembre 2026
 - **IA con cualquier empresa:** Google Gemini, ChatGPT (OpenAI), Claude (Anthropic) u OpenRouter, con la clave de cada taller. Al pegar la clave se reconoce la empresa y **Ver modelos disponibles** trae la lista real de modelos de esa clave. Modelo principal y de respaldo.
 - **Arreglo de “Gemini está saturado o no responde”:** ahora reintenta con espera creciente, usa el modelo de respaldo, hace menos llamadas por consulta y muestra el motivo real del error (también en *Últimos errores*). Antes cualquier error 5xx mostraba ese mensaje y se perdía el detalle.

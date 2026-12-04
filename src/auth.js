@@ -6,7 +6,7 @@ import { HttpError } from './util.js';
 // Permisos por rol. El admin puede todo.
 export const ROLE_PERMS = {
   tecnico: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'devices.view', 'devices.prep'],
-  mostrador: ['orders', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'sales', 'cash', 'accounts', 'suppliers.view', 'devices.view', 'devices.sell'],
+  mostrador: ['orders', 'orders.prices', 'customers', 'agenda', 'prices.view', 'stock.view', 'warranties', 'sales', 'cash', 'accounts', 'suppliers.view', 'devices.view', 'devices.sell'],
 };
 export const ROLES = { admin: 'Administrador', tecnico: 'Técnico', mostrador: 'Mostrador' };
 export const can = (u, p) => !!u && (u.role === 'admin' || (ROLE_PERMS[u.role] || []).includes(p));
@@ -49,10 +49,11 @@ export function loginGuard(key) {
   const a = attempts.get(key);
   if (a && a.until > Date.now()) throw new HttpError(429, 'Demasiados intentos. Esperá unos minutos e intentá de nuevo.');
 }
-export function loginFailed(key) {
+export function loginFailed(key, max = 5, minutes = 5) {
   const a = attempts.get(key) || { n: 0, until: 0 };
-  a.n++; if (a.n >= 5) { a.until = Date.now() + 5 * 60 * 1000; a.n = 0; }
+  a.n++; if (a.n >= max) { a.until = Date.now() + minutes * 60 * 1000; a.n = 0; }
   attempts.set(key, a);
+  if (attempts.size > 5000) for (const [k, v] of attempts) if (v.until < Date.now() && !v.n) attempts.delete(k);
 }
 export const loginOk = (key) => attempts.delete(key);
 

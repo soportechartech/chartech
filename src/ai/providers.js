@@ -151,7 +151,9 @@ const openrouter = {
         return { id: m.id, label: `${m.name || m.id}${free ? ' · GRATIS' : ''}`, created: m.created || null, vision: ins.includes('image'), tools: (m.supported_parameters || []).includes('tools'), free };
       });
   },
-  build: (a) => openaiBuild(BASES.openrouter(), a),
+  // require_parameters: OpenRouter solo enruta a servidores que soportan de verdad las herramientas.
+  // Sin esto, algunos servidores ignoran las herramientas y el modelo las "escribe" como texto (<tool_call>…).
+  build: (a) => openaiBuild(BASES.openrouter(), a, a.tools?.length ? { provider: { require_parameters: true } } : {}),
   headers: (key) => ({ Authorization: `Bearer ${key}`, 'HTTP-Referer': 'https://github.com/soportechartech/chartech', 'X-Title': 'CharTech' }),
   parse: openaiParse,
   errorMessage: (data) => data?.error?.metadata?.raw || data?.error?.message,
@@ -222,4 +224,44 @@ export function sortModels(provider, models) {
     .map((m, i) => ({ ...m, _i: i }))
     .sort((a, b) => (provider === 'openrouter' ? 0 : rank(a) - rank(b)) || a._i - b._i)
     .map(({ _i, version, ...m }) => m);
+}
+
+// ---------- Llamadas a herramientas escritas como texto ----------
+// Algunos modelos (sobre todo gratuitos u open source vía OpenRouter) no usan la API de herramientas
+// y escriben la llamada dentro del texto: <tool_call>{...}</tool_call>, <function=x>{...}</function>,
+// [TOOL_CALLS][...], <|tool_call_begin|>… Esto las detecta, recupera las válidas y limpia el texto.
+const TOOL_MARKUP = /<\/?(tool_call|tool_calls|function_call|function|arg_key|arg_value|tool_response|invoke|parameter)\b[^>]*>|<\|[a-z_]*tool[a-z_]*\|>|\[\/?TOOL_CALLS\]|<function=[^>]*>/i;
+export const hasToolMarkup = (text) => TOOL_MARKUP.test(String(text || ''));
+function tryJson(s) { try { return JSON.parse(s); } catch { return undefined; } }
+export function extractTextCalls(text, toolNames = []) {
+  const t = String(text || '');
+  if (!hasToolMarkup(t)) return { text: t, calls: [], garbled: false };
+  const names = new Set(toolNames);
+  const calls = [];
+  const push = (name, args) => {
+    name = String(name || '').trim();
+    if (!names.has(name)) return;
+    if (typeof args === 'string') args = tryJson(args) ?? {};
+    calls.push({ id: newId(), name, args: args && typeof args === 'object' && !Array.isArray(args) ? args : {} });
+  };
+  // <tool_call>{"name": "...", "arguments": {...}}</tool_call>  (Hermes / Qwen / DeepSeek)
+  for (const m of t.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi)) {
+    const j = tryJson(m[1].replace(/<\/?arg_(?:key|value)>/g, ''));
+    if (j && typeof j === 'object') push(j.name || j.function?.name, j.arguments ?? j.parameters ?? j.function?.arguments ?? {});
+    else { const nm = m[1].match(/^\s*([a-z_][a-z0-9_]*)/i); if (nm) push(nm[1], {}); }
+  }
+  // <function=nombre>{...}</function>  (Llama)
+  for (const m of t.matchAll(/<function=([a-z0-9_]+)>\s*([\s\S]*?)\s*<\/function>/gi)) push(m[1], m[2]);
+  // [TOOL_CALLS][{"name":...,"arguments":...}]  (Mistral)
+  for (const m of t.matchAll(/\[TOOL_CALLS\]\s*(\[[\s\S]*?\])(?=\s*(?:\[\/TOOL_CALLS\]|$))/g)) {
+    const arr = tryJson(m[1]); if (Array.isArray(arr)) for (const c of arr) push(c?.name, c?.arguments ?? {});
+  }
+  const clean = t
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '')
+    .replace(/<function=[^>]*>[\s\S]*?<\/function>/gi, '')
+    .replace(/\[TOOL_CALLS\][\s\S]*?(\[\/TOOL_CALLS\]|$)/g, '')
+    .replace(/<\|[a-z_]*tool[a-z_]*\|>[\s\S]*?(<\|[a-z_]*tool[a-z_]*_end\|>|$)/gi, '')
+    .replace(/<\/?(tool_call|tool_calls|function_call|function|arg_key|arg_value|tool_response|invoke|parameter)\b[^>]*>/gi, '')
+    .replace(/\n{3,}/g, '\n\n').trim();
+  return { text: clean, calls, garbled: !calls.length };
 }

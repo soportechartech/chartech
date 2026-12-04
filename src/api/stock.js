@@ -97,10 +97,21 @@ sales.post('/', h((req) => {
     let subtotal = 0;
     const rows = items.map((i) => {
       const pr = i.product_id ? q.get('SELECT * FROM products WHERE id=?', i.product_id) : null;
+      if (i.product_id && !pr) throw bad('Producto no encontrado');
       const row = { product_id: pr?.id || null, description: str(i.description) || pr?.name || 'Producto', qty: num(i.qty), unit_price: 'unit_price' in i ? num(i.unit_price) : pr?.price || 0, unit_cost: pr?.cost || 0 };
+      if (row.unit_price < 0) throw bad(`El precio de "${row.description}" no puede ser negativo`);
       subtotal += row.qty * row.unit_price; return row;
     });
+    // Stock: se suma lo pedido de cada producto (por si aparece dos veces en la venta)
+    const need = new Map();
+    for (const r of rows) if (r.product_id) need.set(r.product_id, (need.get(r.product_id) || 0) + r.qty);
+    for (const [pid, qty] of need) {
+      const pr = q.get('SELECT name, stock FROM products WHERE id=?', pid);
+      if (num(pr.stock) < qty) throw bad(`No hay stock suficiente de "${pr.name}" (hay ${num(pr.stock)})`);
+    }
     const discount = num(b.discount);
+    if (discount < 0) throw bad('El descuento no puede ser negativo');
+    if (discount > subtotal + 0.009) throw bad(`El descuento no puede superar el subtotal (${money(subtotal)})`);
     const total = Math.max(0, subtotal - discount);
     const sid = q.run('INSERT INTO sales(customer_id,subtotal,discount,total,method,on_account,user_id,note) VALUES(?,?,?,?,?,?,?,?)',
       b.customer_id || null, subtotal, discount, total, b.on_account ? 'Cuenta corriente' : b.method || 'Efectivo', b.on_account ? 1 : 0, req.user.id, str(b.note)).lastInsertRowid;

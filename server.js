@@ -2,7 +2,7 @@ import express from 'express';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UPLOADS_DIR, DATA_DIR } from './src/db.js';
+import { UPLOADS_DIR, DATA_DIR, q } from './src/db.js';
 import { authMiddleware } from './src/auth.js';
 import api from './src/api/index.js';
 import publicPages from './src/public.js';
@@ -22,10 +22,24 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'same-origin');
+  // CSP: solo se cargan scripts, estilos, imágenes y conexiones del propio CharTech (nada de terceros).
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   next();
 });
 app.use(authMiddleware);
-app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+// Fotos: con sesión iniciada se ven todas; sin sesión solo las fotos públicas de órdenes y las de equipos en venta.
+// (Antes cualquiera con el nombre del archivo podía ver también las fotos internas.)
+const uploads = express.static(UPLOADS_DIR, { maxAge: '7d', index: false });
+app.use('/uploads', (req, res, next) => {
+  if (req.user) return uploads(req, res, next);
+  const name = decodeURIComponent(req.path.replace(/^\/+/, ''));
+  const ok = name && !name.includes('/') && (q.get('SELECT 1 FROM order_photos WHERE filename=? AND public=1', name) || q.get('SELECT 1 FROM device_photos WHERE filename=?', name));
+  if (!ok) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  return uploads(req, res, next);
+});
 app.use(publicDevices);
 app.use(publicPages);
 app.use('/api', api);

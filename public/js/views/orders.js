@@ -189,7 +189,7 @@ export async function create(el, _, query) {
     <div class="card"><div class="card-h"><h3>${icon('calc')} Presupuesto estimado</h3></div><div class="card-b">
       ${can('prices.view') ? '<div id="pp"></div>' : ''}
       <div id="its" class="mt-s"></div>
-      <div class="row mt-s"><input id="fi-d" placeholder="Agregar ítem a mano"><input id="fi-p" placeholder="$" inputmode="decimal" style="width:110px"><button type="button" class="btn icon" id="fi-a">${icon('plus')}</button></div>
+      <div class="row mt-s"><input id="fi-d" placeholder="Agregar ítem a mano"><input id="fi-p" placeholder="${can('orders.prices') ? '$' : 'A cotizar'}" inputmode="decimal" style="width:110px" ${can('orders.prices') ? '' : 'disabled'}><button type="button" class="btn icon" id="fi-a">${icon('plus')}</button></div>
     </div></div>
     <div class="card"><div class="card-h"><h3>${icon('settings')} Asignación</h3></div><div class="card-b"><div class="fg c2">
       <label class="f">Técnico<select name="technician_id">${opts(techs().map((u) => [u.id, u.name]), f.technician_id, { empty: 'Sin asignar' })}</select></label>
@@ -232,7 +232,7 @@ export async function create(el, _, query) {
   const fillModels = () => { const b = brandIn.value.trim().toLowerCase(); $('#dl-models').innerHTML = models.filter((m) => !b || m.brand.toLowerCase() === b).map((m) => `<option value="${esc(m.model)}">`).join(''); };
   const drawItems = () => {
     const tot = f.items.reduce((s, i) => s + num(i.unit_price) * (i.qty || 1), 0);
-    $('#its').innerHTML = f.items.length ? `<div class="list" style="border:1px solid var(--border);border-radius:10px">${f.items.map((i, k) => `<div class="li" style="padding:8px 12px"><div class="grow">${esc(i.description)}</div><input data-ip="${k}" value="${i.unit_price}" inputmode="decimal" style="width:100px;height:30px;text-align:right"><button type="button" class="btn sm ghost icon" data-ix="${k}">${icon('x', 14)}</button></div>`).join('')}
+    $('#its').innerHTML = f.items.length ? `<div class="list" style="border:1px solid var(--border);border-radius:10px">${f.items.map((i, k) => `<div class="li" style="padding:8px 12px"><div class="grow">${esc(i.description)}</div><input data-ip="${k}" value="${i.unit_price}" inputmode="decimal" style="width:100px;height:30px;text-align:right" ${can('orders.prices') ? '' : 'disabled title="Solo mostrador o administración cambian precios"'}><button type="button" class="btn sm ghost icon" data-ix="${k}">${icon('x', 14)}</button></div>`).join('')}
       <div class="li" style="padding:10px 12px"><b class="grow">Total estimado</b><b class="num">${money(tot)}</b></div></div>` : '<div class="small muted">Sin ítems. Podés dejarlo vacío y presupuestar después del diagnóstico.</div>';
     $$('[data-ix]').forEach((b) => b.onclick = () => { const it = f.items.splice(Number(b.dataset.ix), 1)[0]; drawItems(); if (it.price_id) $(`#pp [data-id="${it.price_id}"]`)?.classList.remove('on'); });
     $$('[data-ip]').forEach((inp) => inp.onchange = () => { f.items[Number(inp.dataset.ip)].unit_price = num(inp.value); drawItems(); });
@@ -334,7 +334,7 @@ export async function detail(el, [id]) {
         ${o.items.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Descripción</th><th class="c">Cant.</th><th class="r">Precio</th><th class="r">Subtotal</th><th></th></tr></thead><tbody>
         ${o.items.map((i) => `<tr><td><div class="bold">${esc(i.description)}</div><div class="small muted">${i.kind === 'repuesto' ? `Repuesto de stock${i.unit_cost ? ` · costo ${money(i.unit_cost)}` : ''}${!i.unit_price ? ' · <i>no se muestra al cliente</i>' : ''}` : i.kind === 'servicio' ? 'Servicio' : 'Ítem'}</div></td>
           <td class="c"><input data-q="${i.id}" value="${i.qty}" style="width:58px;text-align:center" ${closed ? 'disabled' : ''}></td>
-          <td class="r"><input data-p="${i.id}" value="${i.unit_price}" inputmode="decimal" style="width:110px;text-align:right" ${closed ? 'disabled' : ''}></td>
+          <td class="r"><input data-p="${i.id}" value="${i.unit_price}" inputmode="decimal" style="width:110px;text-align:right" ${closed || !can('orders.prices') ? 'disabled' : ''}></td>
           <td class="r num bold">${money(i.qty * i.unit_price)}</td><td class="r">${closed ? '' : `<button class="btn sm ghost icon" data-rm="${i.id}">${icon('trash', 15)}</button>`}</td></tr>`).join('')}</tbody></table></div>` : empty('Todavía no hay trabajos cargados', 'calc')}
         ${closed ? '' : `<div class="card-b row wrap" style="border-top:1px solid var(--border)">${can('prices.view') ? `<button class="btn sm" id="add-s">${icon('tag', 15)} Servicio de la lista</button>` : ''}<button class="btn sm" id="add-p">${icon('box', 15)} Repuesto del stock</button><button class="btn sm" id="add-f">${icon('plus', 15)} Ítem libre</button></div>`}
         <div class="totals"><div class="r"><span class="muted">Total</span><b class="num">${money(o.total)}</b></div>
@@ -368,7 +368,7 @@ export async function detail(el, [id]) {
       <div class="card"><div class="card-h"><h3>${icon('phone')} Equipo</h3><button class="btn sm ghost" id="e-edit">${icon('edit', 14)} Editar</button></div><div class="card-b"><dl class="kv">
         <dt>Equipo</dt><dd>${o.device_type && o.device_type !== 'celular' ? `<span class="badge">${esc(typeLabel(o.device_type))}</span> ` : ''}${esc(device(o))}${o.color ? ` · ${esc(o.color)}` : ''}</dd><dt>IMEI</dt><dd>${esc(o.imei || '—')}</dd>
         <dt>Accesorios</dt><dd>${esc(o.accessories || 'Solo el equipo')}</dd>
-        <dt>Desbloqueo</dt><dd>${o.unlock_type ? `${esc((UNLOCK.find((u) => u[0] === o.unlock_type) || [])[1] || o.unlock_type)} ${o.unlock_type === 'patron' ? '' : `<span id="uv" class="bold" data-c="${esc(o.unlock_code || '')}">••••</span> <button class="btn sm ghost icon" id="ushow">${icon('eye', 14)}</button>`}` : 'Sin bloqueo'}</dd></dl>
+        <dt>Desbloqueo</dt><dd>${o.unlock_type ? `${esc((UNLOCK.find((u) => u[0] === o.unlock_type) || [])[1] || o.unlock_type)} ${o.unlock_type === 'patron' ? '' : `<span id="uv" class="bold" data-c="${esc(o.unlock_code || '')}">••••</span> <button class="btn sm ghost icon" id="ushow">${icon('eye', 14)}</button>`}${o.unlock_code_error ? `<div class="small muted">${esc(o.unlock_code_error)}</div>` : ''}` : 'Sin bloqueo'}</dd></dl>
         ${o.unlock_type === 'patron' && o.unlock_code ? '<div id="upat" class="mt-s"></div>' : ''}
         <div class="fg c2 mt"><label class="f">Técnico<select id="e-tech">${opts(techs().map((u) => [u.id, u.name]), o.technician_id, { empty: 'Sin asignar' })}</select></label>
         <label class="f">Prioridad<select id="e-prio">${opts(Object.entries(PRIO).map(([k, [l]]) => [k, l]), o.priority)}</select></label>
@@ -472,13 +472,13 @@ export async function detail(el, [id]) {
     const m = modal({ title: 'Agregar repuesto del stock', size: 'wide', body: `<div id="ps"></div><div class="small muted mt-s">Se descuenta del stock al agregarlo. Si lo cobrás dentro de un servicio, dejá el precio en $0 y no se mostrará al cliente.</div>` });
     productSearch($('#ps', m.el), { kind: 'repuesto', forModel: o.model || '', onPick: (p) => {
       m.close();
-      modal({ title: esc(p.name), body: `<form class="fg c2" id="pf"><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio al cliente<input name="unit_price" data-num value="0" inputmode="decimal"><small>$0 = incluido en el servicio</small></label></form>
+      modal({ title: esc(p.name), body: `<form class="fg c2" id="pf"><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio al cliente<input name="unit_price" data-num value="0" inputmode="decimal" ${can('orders.prices') ? '' : `disabled`}><small>$0 = incluido en el servicio</small></label></form>
         <div class="small muted mt-s">Stock disponible: ${p.stock}${can('finance') ? ` · costo ${money(p.cost)}` : ''} · precio sugerido ${money(p.price)}</div>`,
       actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (el) => { const d = formData($('#pf', el)); await api.post(`/orders/${o.id}/items`, { kind: 'repuesto', product_id: p.id, qty: d.qty || 1, unit_price: d.unit_price || 0 }); toast('Repuesto agregado y descontado del stock'); refresh(); } }] });
     } });
   }
   function addFree() {
-    modal({ title: 'Agregar ítem', body: `<form class="fg c2" id="ff"><label class="f spanall">Descripción<input name="description" required placeholder="Ej: Limpieza por humedad"></label><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio unitario<input name="unit_price" data-num inputmode="decimal"></label>
+    modal({ title: 'Agregar ítem', body: `<form class="fg c2" id="ff"><label class="f spanall">Descripción<input name="description" required placeholder="Ej: Limpieza por humedad"></label><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio unitario<input name="unit_price" data-num inputmode="decimal" ${can('orders.prices') ? '' : 'disabled placeholder="A cotizar"'}></label>
       <label class="f spanall">Costo (opcional)<input name="unit_cost" data-num inputmode="decimal"><small>Para calcular tu ganancia en reportes</small></label></form>`,
     actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (el) => { const d = formData($('#ff', el)); await api.post(`/orders/${o.id}/items`, { kind: 'otro', ...d }); refresh(); } }] });
   }

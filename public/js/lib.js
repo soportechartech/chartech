@@ -165,6 +165,34 @@ export const pageHead = (title, sub = '', acts = '', backHref = '') => `${backHr
   <div class="ph"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="acts">${acts}</div></div>`;
 export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
+// ---------- Desplegables de autocompletado ----------
+// Evita que un desplegable vuelva a aparecer después de elegir una opción (sobre todo en celulares):
+//  - las búsquedas viejas que terminan tarde se descartan (número de versión),
+//  - solo se muestra si el campo sigue enfocado,
+//  - al elegir / cerrar se cancela la búsqueda pendiente,
+//  - tocar fuera del campo o del desplegable lo cierra.
+export function dropdownGuard(input, dd) {
+  let timer = null; let ver = 0;
+  const g = {
+    later(fn, ms = 150) { clearTimeout(timer); const v = ++ver; timer = setTimeout(() => fn(v), ms); },
+    now(fn) { clearTimeout(timer); const v = ++ver; return fn(v); },
+    ok: (v) => v === ver && document.activeElement === input,
+    close() { clearTimeout(timer); ver++; dd.hidden = true; },
+  };
+  dd._guard = g;
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) g.close(); }, 150));
+  return g;
+}
+if (typeof document !== 'undefined' && !window.__ctDropdownCloser) {
+  window.__ctDropdownCloser = true;
+  document.addEventListener('pointerdown', (e) => {
+    for (const dd of document.querySelectorAll('.dropdown:not([hidden])')) {
+      const box = dd.parentElement;
+      if (box && !box.contains(e.target)) { if (dd._guard) dd._guard.close(); else dd.hidden = true; }
+    }
+  }, true);
+}
+
 // Abre WhatsApp sin que el navegador bloquee la ventana (se abre antes de la llamada al servidor)
 export async function openWhatsApp(getUrl) {
   const w = window.open('about:blank', '_blank');
@@ -205,20 +233,21 @@ export function lightbox(src) {
 export function searchPicker(container, { placeholder, search, render, newLabel, onNew, onPick, minChars = 2 }) {
   container.innerHTML = `<div class="rel"><div class="search" style="max-width:none">${icon('search')}<input placeholder="${esc(placeholder)}" autocomplete="off"></div><div class="dropdown" hidden></div></div>`;
   const input = $('input', container); const dd = $('.dropdown', container);
-  const run = debounce(async () => {
+  const g = dropdownGuard(input, dd);
+  const run = () => g.later(async (v) => {
     const term = input.value.trim();
-    if (term.length < minChars) { dd.hidden = true; return; }
+    if (term.length < minChars) { g.close(); return; }
     const list = await search(term).catch(() => []);
+    if (!g.ok(v)) return; // ya eligió, cerró o siguió escribiendo
     dd.innerHTML = list.map((c, i) => `<div class="it" data-i="${i}">${render(c)}</div>`).join('')
       + (onNew ? `<div class="it" data-new>${icon('plus')}<b>${esc(newLabel(term))}</b></div>` : '') || '<div class="empty">Sin resultados</div>';
     dd.hidden = false;
     $$('.it', dd).forEach((it) => it.onmousedown = (ev) => {
-      ev.preventDefault(); dd.hidden = true;
+      ev.preventDefault(); g.close();
       if (it.dataset.new !== undefined) onNew(term); else onPick(list[Number(it.dataset.i)]);
     });
-  });
-  input.addEventListener('input', run);
-  input.addEventListener('blur', () => setTimeout(() => { dd.hidden = true; }, 200));
+  }, 250);
+  input.addEventListener('input', (e) => { if (e.isTrusted) run(); });
   return input;
 }
 const looksLikePhone = (t) => /^[\d\s+()-]{6,}$/.test(t);

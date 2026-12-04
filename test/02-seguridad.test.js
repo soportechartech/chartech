@@ -134,7 +134,7 @@ describe('costos internos', () => {
     const model = (await admin.ok('GET', '/api/catalog/models?q=iPhone 11'))[0];
     const svc = (await admin.ok('GET', '/api/catalog/services'))[0];
     await admin.ok('POST', '/api/catalog/prices', { model_id: model.id, service_id: svc.id, price: 40000, product_id: p.id });
-    const o = await tecnico.ok('POST', '/api/orders', { customer: { name: 'Costo' }, brand: 'Apple', model: 'iPhone 11', problem: 'x', items: [{ kind: 'repuesto', product_id: p.id, unit_price: 0 }, { kind: 'otro', description: 'Flex', unit_price: 1000, unit_cost: 300 }] });
+    const o = await mostrador.ok('POST', '/api/orders', { customer: { name: 'Costo' }, brand: 'Apple', model: 'iPhone 11', problem: 'x', items: [{ kind: 'repuesto', product_id: p.id, unit_price: 0 }, { kind: 'otro', description: 'Flex', unit_price: 1000, unit_cost: 300 }] });
     for (const [rol, u] of [['técnico', tecnico], ['mostrador', mostrador]]) {
       for (const url of ['/api/products', `/api/products/${p.id}`, '/api/catalog/prices', `/api/catalog/quote?model_id=${model.id}`, `/api/orders/${o.id}`]) {
         const r = await u.get(url);
@@ -148,9 +148,9 @@ describe('costos internos', () => {
   });
 
   test('editar un ítem sin enviar costo no borra el costo guardado', async () => {
-    const o = await tecnico.ok('POST', '/api/orders', { customer: { name: 'Edit' }, brand: 'A', model: 'B', problem: 'C', items: [{ kind: 'otro', description: 'Pieza', unit_price: 500, unit_cost: 200 }] });
+    const o = await mostrador.ok('POST', '/api/orders', { customer: { name: 'Edit' }, brand: 'A', model: 'B', problem: 'C', items: [{ kind: 'otro', description: 'Pieza', unit_price: 500, unit_cost: 200 }] });
     const it = (await admin.ok('GET', `/api/orders/${o.id}`)).items[0];
-    await tecnico.ok('PUT', `/api/orders/${o.id}/items/${it.id}`, { description: 'Pieza X', qty: 1, unit_price: 600 });
+    await mostrador.ok('PUT', `/api/orders/${o.id}/items/${it.id}`, { description: 'Pieza X', qty: 1, unit_price: 600 });
     assert.equal((await admin.ok('GET', `/api/orders/${o.id}`)).items[0].unit_cost, 200);
   });
 });

@@ -51,6 +51,15 @@ export async function startFakeAi() {
         ] });
         if (p.endsWith('/chat/completions')) {
           const msgs = body.messages; const last = msgs[msgs.length - 1];
+          // Modelos que "escriben" las herramientas como texto en vez de usar la API (caso real con modelos de OpenRouter)
+          const lastTxt = JSON.stringify(last.content);
+          if (/texto-roto|texto-valido/.test(JSON.stringify(msgs))) {
+            const reply = (content) => send(res, 200, { model: body.model, choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } });
+            if (!body.tools) return reply(/DATOS DEL SISTEMA/.test(lastTxt) ? 'Respuesta final con datos del taller.' : '1. Promociones por WhatsApp\n2. Reseñas en Google');
+            if (/texto-roto/.test(lastTxt)) return reply('<tool_call>buscar_clientes_2</arg_value>\n</tool_call>\n<tool_call>estado_caja_1</arg_value></tool_call>');
+            if (last.role === 'user') return reply('Voy a revisar. <tool_call>{"name": "resumen_taller", "arguments": {}}</tool_call>');
+            return reply('Listo: revisé el taller con la herramienta.');
+          }
           const wantsTool = body.tools && body.tool_choice !== 'none' && last.role === 'user' && /resumen/i.test(JSON.stringify(last.content));
           const message = wantsTool ? { role: 'assistant', content: null, tool_calls: [{ id: 'call_abc', type: 'function', function: { name: 'resumen_taller', arguments: '{}' } }] }
             : { role: 'assistant', content: last.role === 'tool' ? `Listo (${body.model}): revisé el taller.` : `OK, CharTech conectado (${body.model}).` };

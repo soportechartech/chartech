@@ -2,9 +2,9 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { q, tx, UPLOADS_DIR } from '../db.js';
-import { h, bad, num, str, randToken, waLink, getSettings, money, notify, publicUrl, cleanEmail } from '../util.js';
+import { HttpError, h, bad, num, str, randToken, waLink, getSettings, money, notify, publicUrl, cleanEmail } from '../util.js';
 import { perm, can } from '../auth.js';
-import { ORDER_SELECT, withBalance, getOrder, orderItems, addEvent, setStatus, statusByKind, messageFor, orderVars, warrantyDays } from '../orders-core.js';
+import { ORDER_SELECT, encUnlock, withBalance, getOrder, orderItems, addEvent, setStatus, statusByKind, messageFor, orderVars, warrantyDays } from '../orders-core.js';
 import { rememberDevice } from '../device-catalog.js';
 import { TYPES } from '../data/catalogo-equipos.js';
 
@@ -29,11 +29,30 @@ function ensureModel(brand, model) {
 export function registerPayment(order, { amount, method, note }, user) {
   amount = num(amount);
   if (amount <= 0) throw bad('El monto debe ser mayor a 0');
+  // Sin sobrepagos: si la orden ya tiene precio, no se puede cobrar más que el saldo.
+  // (Con total $0 se permite: es una seña a cuenta antes de presupuestar.)
+  if (order.total > 0 && amount > Math.max(0, order.balance) + 0.009) {
+    throw bad(order.balance > 0.009 ? `El pago supera el saldo pendiente (${money(order.balance)})` : 'Esta orden no tiene saldo pendiente');
+  }
   const delivered = ['delivered', 'cancelled'].includes(order.status_kind);
   const label = order.balance > 0 && amount < order.balance && !delivered ? 'Seña' : 'Pago';
   q.run(`INSERT INTO cash_movements(type,category,method,amount,description,order_id,customer_id,user_id) VALUES('ingreso','Reparaciones',?,?,?,?,?,?)`,
     method || 'Efectivo', amount, `${label} orden ${order.code}${note ? ' — ' + note : ''}`, order.id, order.customer_id, user.id);
   addEvent(order.id, 'payment', `${label} registrado: ${money(amount)} (${method || 'Efectivo'})`, false, user.id);
+}
+// Quien no tiene el permiso "orders.prices" (técnico) solo puede cargar precios de la lista,
+// el precio del producto o $0 (a cotizar). Así nadie puede bajar un precio a mano.
+const PRICE_MSG = 'Tu usuario no puede poner precios a mano: elegí el trabajo de la lista de precios o dejalo en $0 para que lo cotice mostrador o administración.';
+function checkItemPrice(user, it, product) {
+  if (can(user, 'orders.prices')) return;
+  const price = num(it.unit_price);
+  if (!price) return;
+  if (product && Math.abs(price - num(product.price)) < 0.01) return;
+  if (it.service_id && q.get('SELECT 1 FROM prices WHERE service_id=? AND ABS(price-?)<0.01', it.service_id, price)) return;
+  throw new HttpError(403, PRICE_MSG);
+}
+function checkStock(product, qty) {
+  if (num(product.stock) < qty) throw bad(`No hay stock suficiente de "${product.name}" (hay ${num(product.stock)}). Cargá la compra o ajustá el stock primero.`);
 }
 function addItem(order, it, user) {
   const kind = it.kind || 'servicio';
@@ -49,6 +68,10 @@ function addItem(order, it, user) {
   }
   if (!description) throw bad('Falta la descripción del ítem');
   const qty = num(it.qty, 1) || 1;
+  if (qty <= 0) throw bad('La cantidad debe ser mayor a 0');
+  if (num(it.unit_price) < 0) throw bad('El precio no puede ser negativo');
+  checkItemPrice(user, it, product);
+  if (product) checkStock(product, qty);
   const id = q.run('INSERT INTO order_items(order_id,kind,description,service_id,product_id,qty,unit_price,unit_cost,stock_applied) VALUES(?,?,?,?,?,?,?,?,?)',
     order.id, kind, description, it.service_id || null, productId, qty, num(it.unit_price), unitCost, product ? 1 : 0).lastInsertRowid;
   if (product) {
@@ -104,7 +127,7 @@ r.post('/', h((req) => {
     const modelId = ensureModel(b.brand, b.model);
     const res = q.run(`INSERT INTO orders(token,customer_id,device_type,brand,model,model_id,imei,color,unlock_type,unlock_code,problem,accessories,checklist_in,damages,status_id,technician_id,priority,due_date,internal_notes,warranty_of,appointment_id,created_by)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      randToken(14), customerId, cleanDeviceType(b.device_type), str(b.brand), str(b.model), modelId, str(b.imei), str(b.color), str(b.unlock_type), str(b.unlock_code), str(b.problem), str(b.accessories),
+      randToken(14), customerId, cleanDeviceType(b.device_type), str(b.brand), str(b.model), modelId, str(b.imei), str(b.color), str(b.unlock_type), encUnlock(b.unlock_code), str(b.problem), str(b.accessories),
       JSON.stringify(b.checklist_in || {}), JSON.stringify(b.damages || []), first.id, b.technician_id || null, b.priority || 'normal', str(b.due_date) || null,
       str(b.internal_notes), b.warranty_of || null, b.appointment_id || null, req.user.id);
     const oid = res.lastInsertRowid;
@@ -136,6 +159,7 @@ r.put('/:id', h((req) => {
   for (const k of ['checklist_in', 'checklist_out', 'damages']) if (k in b) { sets.push(`${k}=?`); p.push(JSON.stringify(b[k])); }
   if ('brand' in b || 'model' in b) { sets.push('model_id=?'); p.push(ensureModel(b.brand ?? o.brand, b.model ?? o.model)); }
   if ('device_type' in b) p[sets.indexOf('device_type=?')] = cleanDeviceType(b.device_type);
+  if ('unlock_code' in b) p[sets.indexOf('unlock_code=?')] = encUnlock(b.unlock_code);
   if (!sets.length) return getOrder(o.id);
   q.run(`UPDATE orders SET ${sets.join(',')}, updated_at=datetime('now','localtime') WHERE id=?`, ...p, o.id);
   if ('imei' in b || 'brand' in b || 'model' in b) rememberDevice({ imei: b.imei ?? o.imei, type: b.device_type ?? o.device_type, brand: b.brand ?? o.brand, model: b.model ?? o.model });
@@ -177,10 +201,14 @@ r.put('/:id/items/:itemId', h((req) => {
   const it = q.get('SELECT * FROM order_items WHERE id=? AND order_id=?', req.params.itemId, o.id);
   if (!it) throw bad('Ítem no encontrado');
   const b = req.body || {};
+  if ('unit_price' in b && Math.abs(num(b.unit_price) - it.unit_price) > 0.009 && !can(req.user, 'orders.prices')) throw new HttpError(403, PRICE_MSG);
+  if ('unit_price' in b && num(b.unit_price) < 0) throw bad('El precio no puede ser negativo');
   tx(() => {
     const qty = 'qty' in b ? num(b.qty, 1) : it.qty;
+    if (qty <= 0) throw bad('La cantidad debe ser mayor a 0');
     if (it.stock_applied && it.product_id && qty !== it.qty) {
       const delta = qty - it.qty;
+      if (delta > 0) checkStock(q.get('SELECT * FROM products WHERE id=?', it.product_id), delta);
       q.run('UPDATE products SET stock=stock-? WHERE id=?', delta, it.product_id);
       q.run("INSERT INTO stock_movements(product_id,qty,type,ref,user_id) VALUES(?,?,'uso_reparacion',?,?)", it.product_id, -delta, o.code, req.user.id);
     }
@@ -193,6 +221,7 @@ r.delete('/:id/items/:itemId', h((req) => {
   const o = getOrder(req.params.id);
   const it = q.get('SELECT * FROM order_items WHERE id=? AND order_id=?', req.params.itemId, o.id);
   if (!it) throw bad('Ítem no encontrado');
+  if (it.unit_price > 0 && ['enviado', 'aprobado'].includes(o.budget_status) && !can(req.user, 'orders.prices')) throw new HttpError(403, 'El presupuesto ya se envió al cliente: pedile a mostrador o administración que lo modifique.');
   tx(() => removeItem(o, it, req.user));
   addEvent(o.id, 'item', `Ítem quitado: ${it.description}`, false, req.user.id);
   return getOrder(o.id);

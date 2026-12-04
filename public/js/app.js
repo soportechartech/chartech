@@ -1,6 +1,6 @@
 import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
 import { openCamera, openCode } from './scan.js';
-import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading } from './lib.js';
+import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading, dropdownGuard } from './lib.js';
 
 const ROUTES = [
   [/^\/$/, 'finance', 'dashboard'],
@@ -117,11 +117,12 @@ function userMenu() {
 function setupSearch() {
   const box = $('#gsearch'), input = $('input', box), dd = $('.dropdown', box);
   let sel = -1;
-  const run = debounce(async () => {
+  const g = dropdownGuard(input, dd);
+  const run = () => g.later(async (v) => {
     const t = input.value.trim();
-    if (t.length < 2) { dd.hidden = true; return; }
+    if (t.length < 2) { g.close(); return; }
     const r = await api.get('/search' + qs({ q: t })).catch(() => null);
-    if (!r) return;
+    if (!r || !g.ok(v)) return;
     const sec = [];
     if (r.orders.length) sec.push(`<div class="sec">Órdenes</div>${r.orders.map((o) => `<a href="#/ordenes/${o.id}">${icon('wrench')}<div style="flex:1;min-width:0"><b>${esc(o.code)}</b> · ${esc(device(o))}<div class="small muted">${esc(o.customer_name)} · ${esc(o.imei || '')}</div></div>${statusBadge(o)}</a>`).join('')}`);
     if (r.customers.length) sec.push(`<div class="sec">Clientes</div>${r.customers.map((c) => `<a href="#/clientes/${c.id}">${icon('user')}<div><b>${esc(c.name)}</b><div class="small muted">${esc(c.phone || '')}</div></div></a>`).join('')}`);
@@ -132,11 +133,11 @@ function setupSearch() {
   }, 200);
   input.addEventListener('input', run);
   input.addEventListener('focus', () => { if (dd.innerHTML && input.value.trim().length > 1) dd.hidden = false; });
-  input.addEventListener('blur', () => setTimeout(() => { dd.hidden = true; }, 200));
+  dd.addEventListener('click', (e) => { if (e.target.closest('a')) { g.close(); input.blur(); } });
   input.addEventListener('keydown', (e) => {
     const links = $$('a', dd);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, Math.min(links.length - 1, sel + (e.key === 'ArrowDown' ? 1 : -1))); links.forEach((l, i) => l.classList.toggle('sel', i === sel)); }
-    if (e.key === 'Enter' && links.length) { (links[sel] || links[0]).click(); dd.hidden = true; input.blur(); }
+    if (e.key === 'Enter' && links.length) { (links[sel] || links[0]).click(); g.close(); input.blur(); }
   });
   dd.addEventListener('click', () => { dd.hidden = true; input.value = ''; });
   // Lector USB en el buscador: abre directamente lo escaneado

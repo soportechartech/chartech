@@ -8,11 +8,21 @@ import { phoneSvg, MARK_TYPES } from './diagram.js';
 
 const r = Router();
 
+// Un presupuesto enviado vence a los "budget_validity_days" días (0 o vacío = no vence)
+export function budgetExpired(o, s) {
+  const days = Number(s.budget_validity_days) || 0;
+  if (!days || !o.budget_sent_at) return false;
+  const sent = new Date(String(o.budget_sent_at).replace(' ', 'T'));
+  return !Number.isNaN(sent.getTime()) && Date.now() - sent.getTime() > days * 86400000;
+}
+
 const qrSvg = (text) => QRCode.toString(text, { type: 'svg', margin: 0, errorCorrectionLevel: 'M', color: { dark: '#18181B', light: '#FFFFFF00' } });
 
+// Solo para usuarios del sistema o para links del propio negocio (no es un generador de QR abierto).
 r.get('/qr.svg', async (req, res) => {
   const text = String(req.query.text || '').slice(0, 600);
   if (!text) return res.status(400).end();
+  if (!req.user && !text.startsWith(publicUrl(req))) return res.status(403).end();
   res.type('image/svg+xml').send(await qrSvg(text));
 });
 
@@ -24,7 +34,8 @@ function trackingPage(o, s, req, flash = '') {
   const events = q.all('SELECT * FROM order_events WHERE order_id=? AND public=1 ORDER BY id DESC', o.id);
   const photos = q.all('SELECT * FROM order_photos WHERE order_id=? AND public=1', o.id);
   const showBudget = items.length > 0 && o.status_kind !== 'cancelled';
-  const canAnswer = o.budget_status === 'enviado';
+  const expired = budgetExpired(o, s);
+  const canAnswer = o.budget_status === 'enviado' && !expired;
   const wa = s.whatsapp || s.phone;
   const budgetLabel = { enviado: 'Pendiente de aprobación', aprobado: 'Aprobado ✅', rechazado: 'Rechazado' }[o.budget_status] || '';
   return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -78,6 +89,7 @@ ${showBudget ? `<div class="card"><h2>Presupuesto ${budgetLabel ? `<span class="
     <button class="btn ok" name="decision" value="aprobar">Aprobar presupuesto</button>
     <button class="btn no" name="decision" value="rechazar" onclick="return confirm('¿Seguro que querés rechazar el presupuesto?')">Rechazar</button></form>
     <p class="m" style="font-size:12px;margin:10px 0 0">Validez: ${esc(s.budget_validity_days)} días desde el envío.</p>` : ''}
+  ${o.budget_status === 'enviado' && expired ? `<p class="m" style="margin:12px 0 0">Este presupuesto venció (validez ${esc(s.budget_validity_days)} días). Escribinos para actualizarlo.</p>` : ''}
 </div>` : ''}
 ${photos.length ? `<div class="card"><h2>Fotos</h2><div class="ph">${photos.map((p) => `<a href="/uploads/${esc(p.filename)}" target="_blank"><img src="/uploads/${esc(p.filename)}" alt=""></a>`).join('')}</div></div>` : ''}
 <div class="card"><h2>Historial</h2><ul class="tl">${events.map((e) => `<li>${esc(e.message)}<small>${fdatetime(e.created_at)}</small></li>`).join('') || '<li>Sin novedades todavía</li>'}</ul></div>
@@ -98,7 +110,7 @@ r.get('/t/:token', (req, res) => {
 r.post('/t/:token/presupuesto', (req, res) => {
   const o = getOrderByToken(req.params.token);
   if (!o) return res.status(404).send('Orden no encontrada');
-  if (o.budget_status === 'enviado') {
+  if (o.budget_status === 'enviado' && !budgetExpired(o, getSettings())) {
     const ok = req.body?.decision === 'aprobar';
     q.run("UPDATE orders SET budget_status=?, budget_answered_at=datetime('now','localtime') WHERE id=?", ok ? 'aprobado' : 'rechazado', o.id);
     addEvent(o.id, 'budget', ok ? 'El cliente aprobó el presupuesto' : 'El cliente rechazó el presupuesto', true, null);
