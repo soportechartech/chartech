@@ -3,14 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UPLOADS_DIR, DATA_DIR } from './src/db.js';
-import { authMiddleware } from './src/auth.js';
+import { authMiddleware, setupCode } from './src/auth.js';
+import { csrfGuard, uploadsGuard } from './src/security.js';
 import api from './src/api/index.js';
 import publicPages from './src/public.js';
 import { scheduleBackups } from './src/backup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-app.set('trust proxy', true);
+// Solo se confía en el proxy (Tailscale, Caddy, Nginx) si está en el mismo equipo. Con TRUST_PROXY se puede ajustar (ej: false, 1, uniquelocal).
+const tp = process.env.TRUST_PROXY;
+app.set('trust proxy', tp === undefined || tp === '' ? 'loopback' : tp === 'true' ? true : tp === 'false' ? false : /^\d+$/.test(tp) ? Number(tp) : tp);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false }));
@@ -20,8 +23,9 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   next();
 });
+app.use(csrfGuard);
 app.use(authMiddleware);
-app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
+app.use('/uploads', uploadsGuard, express.static(UPLOADS_DIR, { maxAge: '7d' }));
 app.use(publicPages);
 app.use('/api', api);
 app.use(express.static(path.join(__dirname, 'public'), { index: 'index.html' }));
@@ -46,3 +50,5 @@ server.on('error', (e) => {
   process.exit(1);
 });
 scheduleBackups();
+const code = setupCode();
+if (code) console.log(`  Primera configuración: desde otro equipo o desde internet se pide este código: ${code}\n  (desde esta misma PC no hace falta; también está en data/.setup-code)\n`);

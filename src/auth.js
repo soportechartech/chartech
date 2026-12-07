@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import bcrypt from 'bcryptjs';
-import { q } from './db.js';
+import { q, DATA_DIR } from './db.js';
 import { HttpError } from './util.js';
 
 // Permisos por rol. El admin puede todo.
@@ -55,3 +57,34 @@ export function loginFailed(key) {
   attempts.set(key, a);
 }
 export const loginOk = (key) => attempts.delete(key);
+
+// Bloqueo adicional por usuario, sin importar la IP (la IP se puede falsear si el sistema está expuesto a internet)
+const userAttempts = new Map();
+export function userGuard(username) {
+  const a = userAttempts.get(String(username || '').toLowerCase());
+  if (a && a.until > Date.now()) throw new HttpError(429, 'Demasiados intentos. Esperá unos minutos e intentá de nuevo.');
+}
+export function userFailed(username) {
+  const k = String(username || '').toLowerCase();
+  const a = userAttempts.get(k) || { n: 0, until: 0 };
+  a.n++; if (a.n >= 10) { a.until = Date.now() + 5 * 60 * 1000; a.n = 0; }
+  userAttempts.set(k, a);
+}
+export const userOk = (username) => userAttempts.delete(String(username || '').toLowerCase());
+
+// Configuración inicial: desde la misma PC no hace falta código; desde otro equipo o desde internet sí.
+export const isLocalRequest = (req) => /^(::1|127\.|::ffff:127\.)/.test(req.socket?.remoteAddress || '') && !req.headers['x-forwarded-for'];
+const CODE_FILE = path.join(DATA_DIR, '.setup-code');
+export function setupCode() {
+  if (q.get('SELECT COUNT(*) n FROM users').n) return null;
+  try { return fs.readFileSync(CODE_FILE, 'utf8').trim(); } catch { /* se crea */ }
+  const code = crypto.randomBytes(4).toString('hex').toUpperCase();
+  fs.writeFileSync(CODE_FILE, code + '\n', { mode: 0o600 });
+  return code;
+}
+export const clearSetupCode = () => { try { fs.rmSync(CODE_FILE, { force: true }); } catch { /* nada */ } };
+export const setupCodeOk = (req, given) => {
+  if (isLocalRequest(req)) return true;
+  const code = setupCode();
+  return !!code && String(given || '').trim().toUpperCase() === code;
+};
