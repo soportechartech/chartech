@@ -2,18 +2,21 @@
 // Cada herramienta exige el mismo permiso que la pantalla equivalente, así la IA nunca muestra
 // a un usuario algo que su rol no puede ver. Nunca se envían a Gemini teléfonos, emails, DNI,
 // direcciones ni claves de desbloqueo de los clientes.
-import { DatabaseSync } from 'node:sqlite';
+import { fork } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { q, DB_FILE } from '../db.js';
 import { can } from '../auth.js';
 import { getSettings, waLink } from '../util.js';
 import { ORDER_SELECT, withBalance, orderItems } from '../orders-core.js';
 import { computeReport } from '../api/admin.js';
+import { scrub } from './privacy.js';
 
 export const today = () => q.get("SELECT date('now','localtime') d").d;
 const dev = (o) => [o.brand, o.model].filter(Boolean).join(' ') || 'Equipo';
 const isoDate = (v, d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim()) ? String(v).trim() : d);
 const lim = (v, d, max) => Math.min(max, Math.max(1, parseInt(v, 10) || d));
-const cut = (s, n = 200) => { const t = String(s ?? '').trim(); return t.length > n ? t.slice(0, n) + '…' : t || null; };
+const cut = (s, n = 200) => { const t = scrub(String(s ?? '').trim()); return t.length > n ? t.slice(0, n) + '…' : t || null; };
 const like = (s) => `%${String(s || '').trim()}%`;
 const shiftDays = (iso, n) => q.get('SELECT date(?, ?) d', iso, `${n >= 0 ? '+' : ''}${n} days`).d;
 const OPEN = "s.kind NOT IN ('delivered','cancelled')";
@@ -98,29 +101,34 @@ export function partsFor(modelo, limit = 15) {
 }
 
 // ---------- Consulta SQL de solo lectura (solo administradores) ----------
-let roDb = null;
 const SECRET_COLS = new Set(['password_hash', 'token', 'unlock_code', 'phone', 'email', 'dni', 'address']);
-const SECRET_RE = /\b(sessions|settings|password_hash|token|unlock_code|phone|email|dni|address|ai_usage)\b/i;
-function readOnlyDb() {
-  if (!roDb) roDb = new DatabaseSync(DB_FILE, { readOnly: true });
-  return roDb;
-}
+const SECRET_RE = /\b(sessions|settings|password_hash|token|unlock_code|phone|email|dni|address|ai_usage|pragma|attach|load_extension)\b/i;
+const SQL_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sql-worker.js');
+const SQL_TIMEOUT_MS = Number(process.env.AI_SQL_TIMEOUT_MS) || 3000;
 export function schemaText() {
   const tables = q.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('sessions','settings','ai_usage') AND name NOT LIKE 'sqlite_%' ORDER BY name");
   return tables.map(({ name }) => `${name}(${q.all(`PRAGMA table_info(${name})`).map((c) => c.name).filter((c) => !SECRET_COLS.has(c)).join(',')})`).join('; ');
 }
+// La consulta corre en un proceso aparte con tiempo máximo: una consulta pesada ya no puede trabar el sistema.
 function runSql(sql) {
   const s = String(sql || '').trim().replace(/;\s*$/, '');
   if (!/^(select|with)\b/i.test(s)) throw new Error('Solo se permiten consultas SELECT');
   if (s.includes(';')) throw new Error('Una sola consulta por vez');
   if (SECRET_RE.test(s)) throw new Error('Esa consulta usa datos privados (contactos, claves o sesiones) que no se comparten con la IA');
-  const rows = [];
-  for (const r of readOnlyDb().prepare(s).iterate()) {
-    for (const k of Object.keys(r)) if (SECRET_COLS.has(k)) delete r[k];
-    rows.push(r);
-    if (rows.length >= 200) break;
-  }
-  return { filas: rows.length, datos: rows, nota: rows.length >= 200 ? 'Se cortó en 200 filas' : undefined };
+  return new Promise((resolve, reject) => {
+    const child = fork(SQL_WORKER, [], { execArgv: ['--no-warnings'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    let done = false;
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); child.kill('SIGKILL'); fn(v); };
+    const timer = setTimeout(() => finish(reject, new Error(`La consulta tardó más de ${SQL_TIMEOUT_MS / 1000} segundos y se canceló. Probá una consulta más simple.`)), SQL_TIMEOUT_MS);
+    child.on('message', (m) => {
+      if (m.error) return finish(reject, new Error(m.error));
+      const rows = m.rows.map((r) => { for (const k of Object.keys(r)) { if (SECRET_COLS.has(k)) delete r[k]; else if (typeof r[k] === 'string') r[k] = scrub(r[k]); } return r; });
+      finish(resolve, { filas: rows.length, datos: rows, nota: rows.length >= 200 ? 'Se cortó en 200 filas' : undefined });
+    });
+    child.on('error', (e) => finish(reject, e));
+    child.on('exit', () => finish(reject, new Error('La consulta terminó sin resultado')));
+    child.send({ file: DB_FILE, sql: s, max: 200 });
+  });
 }
 
 // ---------- Declaración de herramientas ----------

@@ -1,4 +1,4 @@
-import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
+import { aiTopButton, bindAiTop, closeAssistant, resetAssistant } from './ai.js';
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading } from './lib.js';
 
 const ROUTES = [
@@ -54,6 +54,7 @@ async function renderLogin() {
       <div id="lerr"></div>
       <form class="fg" id="lform">
         ${st.setup ? '<label class="f">Tu nombre<input name="name" required placeholder="Ej: Carlos"></label>' : ''}
+        ${st.setup && st.needs_code ? '<label class="f">Código de instalación<input name="code" required autocomplete="off" placeholder="Está en la consola del servidor"></label>' : ''}
         <label class="f">Usuario<input name="username" required autocomplete="username" placeholder="usuario"></label>
         <label class="f">Contraseña<input name="password" type="password" required autocomplete="${st.setup ? 'new-password' : 'current-password'}" placeholder="••••••••" minlength="${st.setup ? 6 : 1}"></label>
         <button class="btn primary block" style="height:44px;margin-top:6px">${st.setup ? 'Crear cuenta y entrar' : 'Ingresar'}</button>
@@ -104,7 +105,7 @@ function userMenu() {
   modal({ title: 'Mi cuenta', body: `<div class="row" style="margin-bottom:18px"><div class="avatar" style="width:46px;height:46px">${esc(initials(state.user.name))}</div><div><b>${esc(state.user.name)}</b><div class="muted small">@${esc(state.user.username)} · ${esc(state.user.role_name)}</div></div></div>
     <div class="section-t">Cambiar contraseña</div><form class="fg" id="pw"><label class="f">Contraseña actual<input type="password" name="current"></label><label class="f">Nueva contraseña<input type="password" name="password" minlength="6"></label></form>`,
   actions: [
-    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout'); state.user = null; closeAssistant(); sessionStorage.removeItem('ct_ai_chat_v1'); location.hash = '#/login'; renderLogin(); } },
+    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout'); state.user = null; closeAssistant(); resetAssistant(); location.hash = '#/login'; renderLogin(); } },
     { label: 'Guardar contraseña', cls: 'primary', onClick: async (el) => { const d = formData($('#pw', el)); if (!d.password) return toast('Escribí la nueva contraseña', 'err') || false; await api.post('/auth/password', d); toast('Contraseña actualizada'); } },
   ] });
 }

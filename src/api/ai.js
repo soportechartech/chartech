@@ -8,14 +8,19 @@ import { perm, can, ROLES } from '../auth.js';
 import { getOrder } from '../orders-core.js';
 import { gemini, parseJson, aiConfig, aiAllowed, aiReady, MODELS } from '../ai/gemini.js';
 import { toolsFor, orderDetail, similarRepairs, pricesFor, partsFor, today } from '../ai/tools.js';
+import { deepScrub } from '../ai/privacy.js';
 
 const r = Router();
-const MAX_STEPS = 8;
+const MAX_STEPS = 5; // rondas de herramientas por pregunta (antes 8): menos espera y menos cuota
 
 const requireAi = (req, res, next) => {
   const cfg = aiConfig();
   if (!aiReady(cfg)) return next(new HttpError(400, req.user.role === 'admin' ? 'La IA todavía no está configurada. Cargá tu clave de Gemini en Configuración → Inteligencia artificial.' : 'La IA no está configurada. Pedile al administrador que la active.'));
   if (!aiAllowed(req.user, cfg)) return next(new HttpError(403, 'Tu usuario no tiene habilitado el asistente de IA'));
+  if (req.user.role !== 'admin' && cfg.dailyLimit > 0) {
+    const n = q.get("SELECT COUNT(*) n FROM ai_usage WHERE user_id=? AND date(created_at)=date('now','localtime')", req.user.id).n;
+    if (n >= cfg.dailyLimit) return next(new HttpError(429, 'Llegaste al límite diario de uso de la IA. Mañana se renueva, o pedile al administrador que lo suba.'));
+  }
   next();
 };
 
@@ -56,16 +61,36 @@ r.get('/status', h((req) => {
 }));
 
 // ---------- Chat con herramientas ----------
-r.post('/chat', requireAi, h(async (req) => {
+// Arma un historial válido para Gemini: empieza con el usuario, alterna roles y fusiona mensajes seguidos del mismo rol.
+export function normalizeHistory(messages) {
+  const list = (Array.isArray(messages) ? messages : []).filter((m) => m && str(m.text)).slice(-20)
+    .map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', text: String(m.text).slice(0, 12000) }));
+  while (list.length && list[0].role !== 'user') list.shift();
+  const out = [];
+  for (const m of list) {
+    const last = out[out.length - 1];
+    if (last && last.role === m.role) last.parts[0].text += '\n\n' + m.text;
+    else out.push({ role: m.role, parts: [{ text: m.text }] });
+  }
+  return out;
+}
+
+const TOOL_LABEL = {
+  resumen_taller: 'el panel del taller', buscar_ordenes: 'las órdenes', ver_orden: 'la orden', reparaciones_similares: 'reparaciones anteriores',
+  estadisticas_reparaciones: 'las estadísticas', buscar_clientes: 'los clientes', consultar_precios: 'la lista de precios', consultar_stock: 'el stock',
+  sugerir_compras: 'la reposición de stock', finanzas: 'las finanzas', caja: 'la caja', cuentas_corrientes: 'las cuentas corrientes', garantias: 'las garantías',
+  turnos: 'la agenda', proveedores_y_compras: 'los proveedores', preparar_whatsapp: 'el mensaje de WhatsApp', consulta_sql: 'la base de datos',
+};
+
+async function runChat(req, { onStatus, onDelta, onReset, signal }) {
   const b = req.body || {};
-  const msgs = (Array.isArray(b.messages) ? b.messages : []).filter((m) => m && str(m.text)).slice(-20);
-  if (!msgs.length || msgs[msgs.length - 1].role !== 'user') throw bad('Escribí tu consulta');
-  const contents = msgs.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: String(m.text).slice(0, 12000) }] }));
+  const contents = normalizeHistory(b.messages);
+  if (!contents.length || contents[contents.length - 1].role !== 'user') throw bad('Escribí tu consulta');
   if (b.image) contents[contents.length - 1].parts.unshift(dataUrlPart(b.image));
 
   let system = baseSystem(req.user);
   if (b.order_id && can(req.user, 'orders')) {
-    try { system += `\n\nEl usuario está mirando esta orden (si dice "esta orden" o "este equipo" se refiere a ella):\n${JSON.stringify(orderDetail(getOrder(b.order_id), req.user))}`; } catch { /* orden inexistente */ }
+    try { system += `\n\nEl usuario está mirando esta orden (si dice "esta orden" o "este equipo" se refiere a ella):\n${JSON.stringify(deepScrub(orderDetail(getOrder(b.order_id), req.user)))}`; } catch { /* orden inexistente */ }
   }
   const ctx = { actions: [] };
   const tools = toolsFor(req.user, ctx);
@@ -73,27 +98,54 @@ r.post('/chat', requireAi, h(async (req) => {
   const used = [];
   for (let step = 0; step <= MAX_STEPS; step++) {
     const last = step === MAX_STEPS;
-    const res = await gemini({ system, contents, tools: decls, toolMode: last ? 'NONE' : undefined, feature: 'chat', user: req.user });
+    let streamed = false;
+    const res = await gemini({ system, contents, tools: decls, toolMode: last ? 'NONE' : undefined, feature: 'chat', user: req.user, signal, onRetry: onStatus,
+      onText: onDelta ? (t) => { streamed = true; onDelta(t); } : undefined });
     if (!res.calls.length || last) {
       let reply = res.text;
       if (!reply) reply = res.finish === 'SAFETY' ? 'Gemini no respondió esa consulta por sus filtros de seguridad. Probá reformularla.' : 'No obtuve respuesta. Probá de nuevo o reformulá la pregunta.';
-      return { reply, actions: ctx.actions, tools: [...new Set(used)] };
+      if (res.finish === 'MAX_TOKENS') reply += '\n\n_(La respuesta se cortó por ser muy larga. Pedime que continúe.)_';
+      return { reply, actions: ctx.actions, tools: [...new Set(used)], streamed };
     }
     contents.push(res.content);
-    const parts = [];
-    for (const call of res.calls) {
+    if (streamed) onReset?.(); // texto previo a una consulta: se descarta en pantalla
+    const names = [...new Set(res.calls.map((c) => TOOL_LABEL[c.name] || 'datos'))];
+    onStatus?.(`Consultando ${names.join(', ')}…`);
+    // Las herramientas pedidas en la misma ronda se ejecutan en paralelo
+    const parts = await Promise.all(res.calls.map(async (call) => {
       const tool = tools.find((t) => t.decl.name === call.name);
       let out;
       try { out = tool ? await tool.run(call.args || {}) : { error: `La herramienta ${call.name} no está disponible para este usuario` }; }
       catch (e) { out = { error: e.message }; }
       used.push(call.name);
-      let json = JSON.stringify(out ?? null);
+      let json = JSON.stringify(deepScrub(out ?? null));
       if (json.length > 60000) json = JSON.stringify({ aviso: 'Resultado muy largo, se recortó. Pedí datos más específicos.', parcial: json.slice(0, 60000) });
-      parts.push({ functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { result: JSON.parse(json) } } });
-    }
+      return { functionResponse: { name: call.name, ...(call.id ? { id: call.id } : {}), response: { result: JSON.parse(json) } } };
+    }));
     contents.push({ role: 'user', parts });
+    onStatus?.('Pensando…');
   }
-}));
+}
+
+r.post('/chat', requireAi, async (req, res, next) => {
+  const sse = String(req.headers.accept || '').includes('text/event-stream');
+  const ac = new AbortController();
+  let finished = false;
+  res.on('close', () => { if (!finished) ac.abort(); }); // si el usuario cancela o cierra, se corta la llamada a Gemini
+  if (!sse) {
+    try { const out = await runChat(req, { signal: ac.signal }); finished = true; delete out.streamed; return res.json(out); } catch (e) { finished = true; return next(e); }
+  }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  const send = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
+  try {
+    const out = await runChat(req, { signal: ac.signal, onStatus: (text) => send({ type: 'status', text }), onDelta: (text) => send({ type: 'delta', text }), onReset: () => send({ type: 'reset' }) });
+    delete out.streamed;
+    send({ type: 'done', ...out });
+  } catch (e) {
+    if (e.status >= 500 && e.status !== 424) console.error(e);
+    send({ type: 'error', message: e.status === 499 ? 'Consulta cancelada' : e.message });
+  } finally { finished = true; res.end(); }
+});
 
 // ---------- Diagnóstico asistido de una orden ----------
 function orderPhotos(orderId, max = 4) {

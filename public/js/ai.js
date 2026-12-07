@@ -3,8 +3,20 @@ import { state, can, api, $, $$, esc, icon, toast, fail, modal, money, copyText,
 
 const KEY = 'ct_ai_chat_v1';
 let chat = []; let busy = false; let ctxOrder = null; let image = null;
-try { chat = JSON.parse(sessionStorage.getItem(KEY) || '[]'); } catch { chat = []; }
-const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(chat.slice(-40))); } catch { /* sin espacio */ } };
+let live = { text: '', status: '' }; let ctl = null; let owner = null;
+// La conversación se guarda en la pestaña y pertenece a un usuario: si entra otro, se descarta.
+const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify({ uid: owner, chat: chat.slice(-40) })); } catch { /* sin espacio */ } };
+function ensureOwner() {
+  const uid = state.user?.id ?? null;
+  if (owner === uid && owner !== null) return;
+  owner = uid; chat = [];
+  try { const d = JSON.parse(sessionStorage.getItem(KEY) || 'null'); if (d && d.uid === uid && Array.isArray(d.chat)) chat = d.chat; } catch { chat = []; }
+}
+export function resetAssistant() {
+  ctl?.abort(); chat = []; image = null; ctxOrder = null; owner = null; busy = false; live = { text: '', status: '' };
+  try { sessionStorage.removeItem(KEY); } catch { /* nada */ }
+  $('#aip')?.remove();
+}
 
 export const aiOn = () => !!state.ai?.allowed;
 const TOOL_NAMES = {
@@ -16,11 +28,13 @@ const TOOL_NAMES = {
 
 // ---------- Markdown seguro (se escapa todo y se habilita un subconjunto) ----------
 function inline(s) {
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   return s
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, t, u) => (u.startsWith('#/') ? `<a href="${u}" data-nav-ai>${t}</a>` : /^https?:\/\//.test(u) ? `<a href="${u}" target="_blank" rel="noopener">${t}</a>` : t));
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, t, u) => (u.startsWith('#/') ? `<a href="${u}" data-nav-ai>${t}</a>` : /^https?:\/\//.test(u) ? `<a href="${u}" target="_blank" rel="noopener">${t}</a>` : t))
+    .replace(/\u0000(\d+)\u0000/g, (m, i) => `<code>${codes[Number(i)]}</code>`);
 }
 export function md(src) {
   const lines = esc(src).replace(/\r/g, '').split('\n');
@@ -79,9 +93,9 @@ function panel() {
   const ta = $('#ai-t', p);
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-  $('#ai-send', p).onclick = () => send();
+  $('#ai-send', p).onclick = () => (busy ? ctl?.abort() : send());
   $('#ai-x', p).onclick = closeAssistant;
-  $('#ai-new', p).onclick = () => { chat = []; save(); image = null; draw(); };
+  $('#ai-new', p).onclick = () => { if (busy) ctl?.abort(); chat = []; save(); image = null; draw(); };
   $('#ai-img', p).onchange = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { image = await resizeImage(f, 1600); drawImg(); } catch { toast('No se pudo leer la imagen', 'err'); } };
   p.addEventListener('click', (e) => {
     const a = e.target.closest('[data-nav-ai]'); if (a && matchMedia('(max-width: 900px)').matches) closeAssistant();
@@ -113,11 +127,13 @@ function draw() {
       : `<div class="ai-msg a${m.error ? ' err' : ''}"><div class="bub">${m.error ? `${icon('alert', 16)} ${esc(m.text)}` : md(m.text)}
           ${m.actions?.length ? `<div class="ai-acts">${m.actions.map((a, j) => `<button class="btn wa sm" data-wa="${i}:${j}">${icon('wa', 15)} ${esc(a.label)}</button>`).join('')}</div>` : ''}
           <div class="ai-meta">${m.tools?.length ? `<span>${icon('db', 12)} Consultó: ${esc(m.tools.map((t) => TOOL_NAMES[t] || t).join(', '))}</span>` : '<span></span>'}${m.error ? '' : `<button class="btn ghost sm" data-copy="${i}">${icon('copy', 13)} Copiar</button>`}</div></div></div>`).join('')
-      + (busy ? `<div class="ai-msg a"><div class="bub ai-typing"><span></span><span></span><span></span> Pensando…</div></div>` : '');
+      + (busy ? (live.text ? `<div class="ai-msg a"><div class="bub">${md(live.text)}</div></div>` : `<div class="ai-msg a"><div class="bub ai-typing"><span></span><span></span><span></span> ${esc(live.status || 'Pensando…')}</div></div>`) : '');
   }
   body.scrollTop = body.scrollHeight;
-  const b = $('#ai-send'); if (b) b.disabled = busy;
+  const b = $('#ai-send'); if (b) { b.innerHTML = icon(busy ? 'x' : 'send'); b.title = busy ? 'Detener' : 'Enviar (Enter)'; b.disabled = false; }
 }
+let raf = 0;
+const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
 async function send(text) {
   const ta = $('#ai-t');
   const t = String(text ?? ta.value).trim();
@@ -125,16 +141,40 @@ async function send(text) {
   ta.value = ''; ta.style.height = 'auto';
   chat.push({ role: 'user', text: t, img: !!image });
   const img = image; image = null; drawImg();
-  busy = true; draw(); save();
+  busy = true; live = { text: '', status: 'Pensando…' }; ctl = new AbortController(); draw(); save();
+  const payload = { messages: chat.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })), order_id: ctxOrder?.id, image: img || undefined };
   try {
-    const r = await api.post('/ai/chat', { messages: chat.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })), order_id: ctxOrder?.id, image: img || undefined });
-    chat.push({ role: 'assistant', text: r.reply, tools: r.tools, actions: r.actions });
+    const res = await fetch('/api/ai/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(payload), credentials: 'same-origin', signal: ctl.signal });
+    if (res.status === 401) { location.hash = '#/login'; throw new Error('Sesión expirada'); }
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Error ${res.status}`); }
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('text/event-stream')) { const r = await res.json(); chat.push({ role: 'assistant', text: r.reply, tools: r.tools, actions: r.actions }); return; }
+    const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''; let done = null;
+    for (;;) {
+      const { value, done: end } = await reader.read(); if (end) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith('data:')) continue;
+        let ev; try { ev = JSON.parse(line.slice(5)); } catch { continue; }
+        if (ev.type === 'status') { live.status = ev.text; if (!live.text) redraw(); }
+        else if (ev.type === 'delta') { live.text += ev.text; redraw(); }
+        else if (ev.type === 'reset') { live.text = ''; redraw(); }
+        else if (ev.type === 'done') done = ev;
+        else if (ev.type === 'error') throw new Error(ev.message);
+      }
+    }
+    if (!done) throw new Error('Se cortó la conexión. Probá de nuevo.');
+    chat.push({ role: 'assistant', text: done.reply, tools: done.tools, actions: done.actions });
   } catch (e) {
-    chat.push({ role: 'assistant', text: e.message, error: true });
-  } finally { busy = false; save(); draw(); }
+    if (e.name === 'AbortError') chat.push(live.text ? { role: 'assistant', text: live.text + '\n\n_(cancelada)_' } : { role: 'assistant', text: 'Consulta cancelada.', error: true });
+    else chat.push({ role: 'assistant', text: e.message, error: true });
+  } finally { busy = false; ctl = null; live = { text: '', status: '' }; save(); draw(); }
 }
 export function openAssistant({ prompt, order, fresh = false } = {}) {
   if (!aiOn()) { toast(state.user?.role === 'admin' ? 'Primero configurá la IA en Configuración → Inteligencia artificial' : 'El asistente de IA no está habilitado para tu usuario', 'err'); return; }
+  ensureOwner();
   const p = panel();
   if (fresh) chat = [];
   if (order !== undefined) ctxOrder = order ? { id: order.id, code: order.code } : null;
