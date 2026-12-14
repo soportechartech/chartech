@@ -2,8 +2,9 @@ import express from 'express';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UPLOADS_DIR, DATA_DIR, q } from './src/db.js';
+import { UPLOADS_DIR, DATA_DIR, q, db } from './src/db.js';
 import { authMiddleware, cleanIdleSessions } from './src/auth.js';
+import { csrfGuard } from './src/security.js';
 import api from './src/api/index.js';
 import publicPages from './src/public.js';
 import publicDevices from './src/public-devices.js';
@@ -12,9 +13,9 @@ import { scheduleBackups } from './src/backup.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 // Solo se confía en X-Forwarded-For/Proto cuando la conexión viene de esta misma máquina
-// (Tailscale Serve/Funnel, Caddy o cloudflared). Antes se confiaba en cualquiera y desde la LAN se podía
-// falsear la IP para evitar el bloqueo de intentos de inicio de sesión.
-app.set('trust proxy', 'loopback');
+// (Tailscale Serve/Funnel, Caddy o cloudflared). Se puede ajustar con TRUST_PROXY (false, true, número o regla Express).
+const tp = process.env.TRUST_PROXY;
+app.set('trust proxy', tp === undefined || tp === '' ? 'loopback' : tp === 'true' ? true : tp === 'false' ? false : /^\d+$/.test(tp) ? Number(tp) : tp);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: false }));
@@ -28,17 +29,21 @@ app.use((req, res, next) => {
   if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
   next();
 });
+app.use(csrfGuard);
 // Sesiones vencidas o sin uso: se borran al iniciar y cada hora
 try { cleanIdleSessions(); } catch (e) { console.error('[sesiones]', e.message); }
 setInterval(() => { try { cleanIdleSessions(); } catch { /* reintenta en la próxima */ } }, 3600000).unref();
 app.use(authMiddleware);
-// Fotos: con sesión iniciada se ven todas; sin sesión solo las fotos públicas de órdenes y las de equipos en venta.
-// (Antes cualquiera con el nombre del archivo podía ver también las fotos internas.)
+// Fotos: con sesión iniciada se ven todas; sin sesión solo las fotos públicas de órdenes y las de equipos publicados.
 const uploads = express.static(UPLOADS_DIR, { maxAge: '7d', index: false });
 app.use('/uploads', (req, res, next) => {
   if (req.user) return uploads(req, res, next);
-  const name = decodeURIComponent(req.path.replace(/^\/+/, ''));
-  const ok = name && !name.includes('/') && (q.get('SELECT 1 FROM order_photos WHERE filename=? AND public=1', name) || q.get('SELECT 1 FROM device_photos WHERE filename=?', name));
+  let name;
+  try { name = decodeURIComponent(req.path.replace(/^\/+/, '')); } catch { return res.status(400).end(); }
+  const ok = name && !name.includes('/') && (
+    q.get('SELECT 1 FROM order_photos WHERE filename=? AND public=1', name)
+    || q.get("SELECT 1 FROM device_photos dp JOIN devices d ON d.id=dp.device_id WHERE dp.filename=? AND d.deleted_at IS NULL AND d.published=1 AND d.status NOT IN ('preparacion','baja')", name)
+  );
   if (!ok) return res.status(404).end();
   res.setHeader('Cache-Control', 'private, max-age=3600');
   return uploads(req, res, next);
@@ -74,3 +79,16 @@ server.on('error', (e) => {
   process.exit(1);
 });
 scheduleBackups();
+
+let closing = false;
+function shutdown() {
+  if (closing) return;
+  closing = true;
+  server.close(() => {
+    try { db.close(); } catch { /* ya cerrada */ }
+    process.exit(0);
+  });
+  setTimeout(() => { try { db.close(); } catch { /* ya cerrada */ } process.exit(0); }, 5000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

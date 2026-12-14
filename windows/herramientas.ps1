@@ -34,7 +34,11 @@ switch ($Action) {
   }
   'stop' {
     New-Item -ItemType File -Force -Path (Join-Path $root 'data\.detener') | Out-Null
-    $procs = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine -like '*servidor.bat*' -or ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*server.js*')) }
+    $procs = Get-CimInstance Win32_Process | Where-Object {
+      $_.CommandLine -and $_.CommandLine -like "*$root*" -and (
+        $_.CommandLine -like '*servidor.bat*' -or ($_.Name -eq 'node.exe' -and $_.CommandLine -like '*server.js*')
+      )
+    }
     foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 1
     Remove-Item (Join-Path $root 'data\.detener') -Force -ErrorAction SilentlyContinue

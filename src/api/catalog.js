@@ -11,19 +11,25 @@ export const customers = Router();
 customers.use(perm('customers'));
 const BAL = `COALESCE((SELECT SUM(CASE WHEN type='cargo' THEN amount ELSE -amount END) FROM account_movements WHERE customer_id=c.id),0)`;
 customers.get('/', h((req) => {
+  const seeAcc = can(req.user, 'accounts');
+  if (req.query.debt && !seeAcc) throw Object.assign(new Error('No tenés permiso para esta acción'), { status: 403, expose: true });
   const s = req.query.q ? `%${req.query.q}%` : null;
   const where = s ? 'WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.dni LIKE ?' : (req.query.debt ? `WHERE ${BAL} > 0.009` : '');
   const p = s ? [s, s, s, s] : [];
-  return q.all(`SELECT c.*, (SELECT COUNT(*) FROM orders WHERE customer_id=c.id) orders_count, ${BAL} balance,
-    (SELECT MAX(created_at) FROM orders WHERE customer_id=c.id) last_order FROM c_placeholder ${where} ORDER BY ${req.query.debt ? 'balance DESC' : 'c.id DESC'} LIMIT ?`
-    .replace('c_placeholder', 'customers c'), ...p, Math.min(Number(req.query.limit) || 300, 2000));
+  const rows = q.all(`SELECT c.*, (SELECT COUNT(*) FROM orders WHERE customer_id=c.id) orders_count, ${seeAcc ? BAL : '0'} balance,
+    (SELECT MAX(created_at) FROM orders WHERE customer_id=c.id) last_order FROM customers c ${where} ORDER BY ${req.query.debt ? 'balance DESC' : 'c.id DESC'} LIMIT ?`,
+    ...p, Math.min(Number(req.query.limit) || 300, 2000));
+  if (!seeAcc) for (const r of rows) delete r.balance;
+  return rows;
 }));
 customers.get('/:id', h((req) => {
-  const c = q.get(`SELECT c.*, ${BAL} balance FROM customers c WHERE id=?`, req.params.id);
+  const seeAcc = can(req.user, 'accounts');
+  const c = q.get(`SELECT c.*, ${seeAcc ? BAL : '0'} balance FROM customers c WHERE id=?`, req.params.id);
   if (!c) throw bad('Cliente no encontrado');
+  if (!seeAcc) delete c.balance;
   c.orders = q.all(`SELECT o.id,o.code,o.brand,o.model,o.problem,o.created_at,o.delivered_at,o.warranty_until,s.name status_name,s.color status_color,
     COALESCE((SELECT SUM(qty*unit_price) FROM order_items WHERE order_id=o.id),0) total FROM orders o LEFT JOIN statuses s ON s.id=o.status_id WHERE customer_id=? ORDER BY o.id DESC`, c.id);
-  c.account = can(req.user, 'accounts') ? q.all('SELECT a.*, u.name user_name FROM account_movements a LEFT JOIN users u ON u.id=a.user_id WHERE customer_id=? ORDER BY a.id DESC', c.id) : [];
+  c.account = seeAcc ? q.all('SELECT a.*, u.name user_name FROM account_movements a LEFT JOIN users u ON u.id=a.user_id WHERE customer_id=? ORDER BY a.id DESC', c.id) : [];
   c.sales = can(req.user, 'sales') ? q.all('SELECT * FROM sales WHERE customer_id=? ORDER BY id DESC LIMIT 50', c.id) : [];
   c.appointments = q.all('SELECT * FROM appointments WHERE customer_id=? ORDER BY date DESC LIMIT 20', c.id);
   return c;

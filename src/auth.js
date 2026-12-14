@@ -57,6 +57,11 @@ export function destroySession(req, res) {
   if (t) q.run('DELETE FROM sessions WHERE token=?', hashTok(t));
   res.setHeader('Set-Cookie', 'ct_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
 }
+export function revokeOtherSessions(req, userId) {
+  const t = parseCookies(req).ct_session;
+  if (t) q.run('DELETE FROM sessions WHERE user_id=? AND token<>?', userId, hashTok(t));
+  else q.run('DELETE FROM sessions WHERE user_id=?', userId);
+}
 export const hashPw = (pw) => bcrypt.hashSync(String(pw), 10);
 export const checkPw = (pw, hash) => bcrypt.compareSync(String(pw), hash);
 

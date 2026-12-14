@@ -43,9 +43,15 @@ export function normalizePhone(phone, cc = '549') {
   if (!d) return '';
   if (d.startsWith('00')) d = d.slice(2);
   if (cc === '549') {
-    if (d.startsWith('549')) return d;
-    if (d.startsWith('54')) return '549' + d.slice(2);
+    if (d.startsWith('549')) d = d.slice(3);
+    else if (d.startsWith('54')) d = d.slice(2);
     if (d.startsWith('0')) d = d.slice(1);
+    // Quita el "15" móvil argentino tras el código de área de 2 (11), 3 o 4 dígitos (total 12 dígitos -> 10)
+    if (d.length === 12) {
+      if (d.startsWith('1115')) d = '11' + d.slice(4);
+      else if (/^\d{3}15\d{7}$/.test(d)) d = d.slice(0, 3) + d.slice(5);
+      else if (/^\d{4}15\d{6}$/.test(d)) d = d.slice(0, 4) + d.slice(6);
+    }
     return '549' + d;
   }
   if (d.startsWith(cc)) return d;

@@ -407,7 +407,7 @@ export async function detail(el, [id]) {
     if ($('#b-ai')) { $('#b-ai').onclick = () => aiDiagnose(o, refresh); $('#b-ask').onclick = () => openAssistant({ order: o }); }
     if ($('#b-del')) $('#b-del').onclick = () => deliverModal(o, refresh);
     if ($('#b-war')) $('#b-war').onclick = () => { location.hash = `#/ordenes/nueva?warranty_of=${o.id}`; };
-    if ($('#b-rm')) $('#b-rm').onclick = async () => { if (await confirmBox(`¿Eliminar la orden ${esc(o.code)}? Se devuelven al stock los repuestos usados. Esta acción no se puede deshacer.`, { ok: 'Eliminar', danger: true })) { await api.del(`/orders/${o.id}`).catch(fail); toast('Orden eliminada'); location.hash = '#/ordenes'; } };
+    if ($('#b-rm')) $('#b-rm').onclick = async () => { if (await confirmBox(`¿Eliminar la orden ${esc(o.code)}? Se devuelven al stock los repuestos usados. Esta acción no se puede deshacer.`, { ok: 'Eliminar', danger: true })) { try { await api.del(`/orders/${o.id}`); toast('Orden eliminada'); location.hash = '#/ordenes'; } catch (e) { fail(e); } } };
     $$('[data-ans]').forEach((b) => b.onclick = async () => { await api.post(`/orders/${o.id}/budget/answer`, { approved: b.dataset.ans === '1' }).catch(fail); refresh(); });
     $$('[data-q]').forEach((i) => i.onchange = async () => { await api.put(`/orders/${o.id}/items/${i.dataset.q}`, { qty: num(i.value) }).catch(fail); refresh(); });
     $$('[data-p]').forEach((i) => i.onchange = async () => { await api.put(`/orders/${o.id}/items/${i.dataset.p}`, { unit_price: num(i.value) }).catch(fail); refresh(); });

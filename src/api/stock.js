@@ -133,9 +133,17 @@ sales.delete('/:id', perm('finance'), h((req) => {
   const s = q.get('SELECT * FROM sales WHERE id=?', req.params.id);
   if (!s) throw bad('Venta no encontrada');
   tx(() => {
-    for (const it of q.all('SELECT * FROM sale_items WHERE sale_id=?', s.id)) if (it.product_id) {
+    const items = q.all('SELECT * FROM sale_items WHERE sale_id=?', s.id);
+    for (const it of items) if (it.product_id) {
       q.run('UPDATE products SET stock=stock+? WHERE id=?', it.qty, it.product_id);
       q.run("INSERT INTO stock_movements(product_id,qty,type,ref,note,user_id) VALUES(?,?,'devolucion',?,'Venta anulada',?)", it.product_id, it.qty, `Venta #${s.id}`, req.user.id);
+    }
+    const devIds = [...new Set(items.map((it) => it.device_id).filter(Boolean))];
+    for (const did of devIds) {
+      const conv = q.get("SELECT id FROM device_reservations WHERE device_id=? AND status='convertida' ORDER BY id DESC LIMIT 1", did);
+      if (conv) q.run("UPDATE device_reservations SET status='activa', closed_at=NULL WHERE id=?", conv.id);
+      q.run(`UPDATE devices SET status=?, sold_price=NULL, sold_at=NULL, sale_id=NULL, customer_id=NULL, fee_absorbed=0, warranty_until=NULL, updated_at=datetime('now','localtime')
+        WHERE id=? AND sale_id=?`, conv ? 'reservado' : 'disponible', did, s.id);
     }
     q.run('DELETE FROM sales WHERE id=?', s.id);
   });
@@ -203,7 +211,8 @@ purchases.post('/:id/status', h((req) => {
   if (b.status === 'recibida') {
     tx(() => {
       for (const it of q.all('SELECT * FROM purchase_items WHERE purchase_id=?', pu.id)) if (it.product_id) {
-        q.run('UPDATE products SET stock=stock+?, cost=? WHERE id=?', it.qty, it.unit_cost, it.product_id);
+        if (num(it.unit_cost) > 0) q.run('UPDATE products SET stock=stock+?, cost=? WHERE id=?', it.qty, it.unit_cost, it.product_id);
+        else q.run('UPDATE products SET stock=stock+? WHERE id=?', it.qty, it.product_id);
         q.run("INSERT INTO stock_movements(product_id,qty,type,ref,user_id) VALUES(?,?,'compra',?,?)", it.product_id, it.qty, `Compra #${pu.id}`, req.user.id);
       }
       q.run("UPDATE purchases SET status='recibida', received_at=datetime('now','localtime'), paid=? WHERE id=?", b.pay ? 1 : 0, pu.id);

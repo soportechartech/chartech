@@ -6,7 +6,20 @@ export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const money = (n) => '$ ' + Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
-export const num = (v) => { const n = Number(String(v ?? '').replace(/\./g, '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+export const num = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  let s = String(v ?? '').trim().replace(/\s+/g, '');
+  if (!s) return 0;
+  if (s.includes(',') && s.includes('.')) {
+    s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  } else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+};
 export const fdate = (s) => { if (!s) return ''; const [y, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
 export const fdatetime = (s) => (s ? `${fdate(s)} ${String(s).slice(11, 16)}` : '');
 export const ago = (s) => {
@@ -114,6 +127,7 @@ const I = {
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
   sparkle: '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   package_in: '<path d="M12 3v12M8 11l4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
 };
 export const icon = (n, size) => `<svg class="i" viewBox="0 0 24 24"${size ? ` style="width:${size}px;height:${size}px"` : ''}>${I[n] || I.box}</svg>`;
@@ -225,7 +239,20 @@ export async function openWhatsApp(getUrl) {
 }
 export function waUrl(phone, text) {
   let d = String(phone || '').replace(/\D/g, ''); const cc = state.settings.wa_country || '549';
-  if (d) { if (d.startsWith('00')) d = d.slice(2); if (cc === '549') { if (d.startsWith('549')) { } else if (d.startsWith('54')) d = '549' + d.slice(2); else { if (d.startsWith('0')) d = d.slice(1); d = '549' + d; } } else if (!d.startsWith(cc)) d = cc + d.replace(/^0/, ''); }
+  if (d) {
+    if (d.startsWith('00')) d = d.slice(2);
+    if (cc === '549') {
+      if (d.startsWith('549')) d = d.slice(3);
+      else if (d.startsWith('54')) d = d.slice(2);
+      if (d.startsWith('0')) d = d.slice(1);
+      if (d.length === 12) {
+        if (d.startsWith('1115')) d = '11' + d.slice(4);
+        else if (/^\d{3}15\d{7}$/.test(d)) d = d.slice(0, 3) + d.slice(5);
+        else if (/^\d{4}15\d{6}$/.test(d)) d = d.slice(0, 4) + d.slice(6);
+      }
+      d = '549' + d;
+    } else if (!d.startsWith(cc)) d = cc + d.replace(/^0/, '');
+  }
   return `https://api.whatsapp.com/send?phone=${d}&text=${encodeURIComponent(text)}`;
 }
 export const fill = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m));

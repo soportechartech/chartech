@@ -21,6 +21,45 @@ const newId = () => `call_${Date.now().toString(36)}_${(seq++).toString(36)}`;
 const hasProps = (p) => p && p.properties && Object.keys(p.properties).length > 0;
 const safeJson = (s) => { if (s && typeof s === 'object') return s; try { return JSON.parse(s || '{}'); } catch { return {}; } };
 
+// Cuánto "piensa" Gemini 3+ antes de responder. Menos razonamiento = respuestas mucho más rápidas.
+const GEMINI_THINKING = { chat: 'low', mensaje: 'minimal', prueba: 'minimal', diagnostico: 'medium' };
+function geminiThinkingFor(model, feature, pref) {
+  const lvl = pref && pref !== 'default' ? pref : pref === 'default' ? null : GEMINI_THINKING[feature];
+  if (!lvl || !/^gemini-([3-9]|\d{2})/.test(model)) return null;
+  return { thinkingLevel: lvl };
+}
+
+// Lee un flujo SSE de Gemini y arma la respuesta completa, avisando cada trozo de texto.
+export async function readGeminiStream(res, onText) {
+  const parts = []; let finish; let usage = {}; let blockReason; let modelVersion;
+  const dec = new TextDecoder(); let buf = '';
+  const handle = (json) => {
+    if (json.usageMetadata) usage = json.usageMetadata;
+    if (json.modelVersion) modelVersion = json.modelVersion;
+    if (json.promptFeedback?.blockReason) blockReason = json.promptFeedback.blockReason;
+    const cand = json.candidates?.[0]; if (!cand) return;
+    if (cand.finishReason) finish = cand.finishReason;
+    for (const p of cand.content?.parts || []) {
+      const last = parts[parts.length - 1];
+      if (typeof p.text === 'string' && !p.functionCall && last && typeof last.text === 'string' && !last.functionCall && !!last.thought === !!p.thought) {
+        last.text += p.text; if (p.thoughtSignature) last.thoughtSignature = p.thoughtSignature;
+      } else parts.push({ ...p });
+      if (typeof p.text === 'string' && !p.thought && p.text) onText?.(p.text);
+    }
+  };
+  for await (const chunk of res.body) {
+    buf += dec.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (line.startsWith('data:')) { try { handle(JSON.parse(line.slice(5).trim())); } catch { /* línea incompleta */ } }
+    }
+  }
+  const tail = buf.trim();
+  if (tail.startsWith('data:')) { try { handle(JSON.parse(tail.slice(5).trim())); } catch { /* ignorar */ } }
+  return { candidates: parts.length || finish ? [{ content: { role: 'model', parts }, finishReason: finish }] : [], usageMetadata: usage, promptFeedback: blockReason ? { blockReason } : undefined, modelVersion };
+}
+
 // ---------------- Google Gemini ----------------
 const gemini = {
   id: 'gemini', label: 'Google Gemini', short: 'Gemini',
@@ -36,7 +75,7 @@ const gemini = {
       .filter((m) => /^gemini/i.test(m.id) && !skip.test(m.id))
       .map((m) => ({ ...m, vision: true, tools: true, version: parseFloat((m.id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0) }));
   },
-  build({ model, system, messages, tools, toolMode, json }) {
+  build({ model, system, messages, tools, toolMode, json, stream = false, feature, thinking }) {
     const contents = [];
     for (const m of messages) {
       if (m.role === 'user') contents.push({ role: 'user', parts: [...(m.images || []).map((i) => ({ inlineData: { mimeType: i.mime, data: i.data } })), { text: m.text || ' ' }] });
@@ -47,7 +86,9 @@ const gemini = {
         contents.push({ role: 'user', parts: m.results.map((r) => ({ functionResponse: { name: r.name, ...(r.providerId ? { id: r.providerId } : {}), response: { result: r.result } } })) });
       }
     }
-    const body = { contents, generationConfig: {} };
+    const body = { contents, generationConfig: { maxOutputTokens: 8192 } };
+    const think = thinking === false ? null : geminiThinkingFor(model, feature, thinking);
+    if (think) body.generationConfig.thinkingConfig = think;
     if (system) body.systemInstruction = { parts: [{ text: system }] };
     if (tools?.length) {
       // Gemini rechaza (o falla con error interno) cuando "parameters" es un objeto sin propiedades: se omite.
@@ -55,9 +96,10 @@ const gemini = {
       if (toolMode === 'none') body.toolConfig = { functionCallingConfig: { mode: 'NONE' } };
     }
     if (json) body.generationConfig.responseMimeType = 'application/json';
-    return { url: `${BASES.gemini()}/v1beta/models/${encodeURIComponent(model)}:generateContent`, body };
+    return { url: `${BASES.gemini()}/v1beta/models/${encodeURIComponent(model)}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`, body };
   },
   headers: (key) => ({ 'x-goog-api-key': key }),
+  readStream: readGeminiStream,
   parse(data, model) {
     const cand = data.candidates?.[0];
     if (!cand) {

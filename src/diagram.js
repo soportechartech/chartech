@@ -15,7 +15,9 @@ export function phoneSvg(side, marks = [], { width = 120, offset = 0 } = {}) {
        <circle cx="23" cy="24" r="6" fill="none" stroke="#3F3F46"/><circle cx="35" cy="24" r="6" fill="none" stroke="#3F3F46"/><circle cx="23" cy="41" r="6" fill="none" stroke="#3F3F46"/>`;
   const ms = marks.map((m, i) => ({ ...m, n: i + 1 })).filter((m) => m.side === side).map((m) => {
     const t = MARK_TYPES[m.type] || MARK_TYPES.otro;
-    return `<g><circle cx="${m.x}" cy="${m.y * 2}" r="6" fill="${t.color}" stroke="#fff" stroke-width="1.5"/><text x="${m.x}" y="${m.y * 2 + 2.6}" font-size="7" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">${m.n + offset}</text></g>`;
+    const x = Math.min(100, Math.max(0, Number(m.x) || 0));
+    const y = Math.min(100, Math.max(0, Number(m.y) || 0));
+    return `<g><circle cx="${x}" cy="${y * 2}" r="6" fill="${t.color}" stroke="#fff" stroke-width="1.5"/><text x="${x}" y="${y * 2 + 2.6}" font-size="7" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">${m.n + offset}</text></g>`;
   }).join('');
   return `<svg viewBox="0 0 100 200" width="${width}" xmlns="http://www.w3.org/2000/svg">${body}${ms}</svg>`;
 }

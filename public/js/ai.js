@@ -2,11 +2,27 @@
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, money, copyText, resizeImage, openWhatsApp, loading, badge } from './lib.js';
 
 const KEY = 'ct_ai_chat_v1';
-let chat = []; let busy = false; let ctxOrder = null; let image = null; let ctrl = null; let convo = 0;
+let chat = []; let busy = false; let ctxOrder = null; let image = null; let ctrl = null; let convo = 0; let owner = null;
+let live = { text: '', status: '' };
 // El servidor corta la consulta a los 85 s; este es un margen por si se pierde la conexión (celular bloqueado, wifi, túnel)
 const CLIENT_TIMEOUT_MS = 120000;
-try { chat = JSON.parse(sessionStorage.getItem(KEY) || '[]'); } catch { chat = []; }
-const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(chat.slice(-40))); } catch { /* sin espacio */ } };
+const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify({ uid: owner, chat: chat.slice(-40) })); } catch { /* sin espacio */ } };
+function ensureOwner() {
+  const uid = state.user?.id ?? null;
+  if (owner === uid && owner !== null) return;
+  owner = uid; chat = []; ctxOrder = null; image = null; live = { text: '', status: '' };
+  try {
+    const d = JSON.parse(sessionStorage.getItem(KEY) || 'null');
+    if (d && d.uid === uid && Array.isArray(d.chat)) chat = d.chat;
+  } catch { chat = []; }
+}
+export function resetAssistant() {
+  convo++; ctrl?.abort('stop'); ctrl = null;
+  chat = []; image = null; ctxOrder = null; owner = null; busy = false; live = { text: '', status: '' };
+  try { sessionStorage.removeItem(KEY); } catch { /* nada */ }
+  $('#aip')?.remove();
+  document.body.classList.remove('ai-open');
+}
 
 export const aiOn = () => !!state.ai?.allowed;
 const TOOL_NAMES = {
@@ -18,11 +34,13 @@ const TOOL_NAMES = {
 
 // ---------- Markdown seguro (se escapa todo y se habilita un subconjunto) ----------
 function inline(s) {
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   return s
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, t, u) => (u.startsWith('#/') ? `<a href="${u}" data-nav-ai>${t}</a>` : /^https?:\/\//.test(u) ? `<a href="${u}" target="_blank" rel="noopener">${t}</a>` : t));
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, t, u) => (u.startsWith('#/') ? `<a href="${u}" data-nav-ai>${t}</a>` : /^https?:\/\//.test(u) ? `<a href="${u}" target="_blank" rel="noopener">${t}</a>` : t))
+    .replace(/\u0000(\d+)\u0000/g, (m, i) => `<code>${codes[Number(i)]}</code>`);
 }
 export function md(src) {
   const lines = esc(src).replace(/\r/g, '').split('\n');
@@ -81,9 +99,9 @@ function panel() {
   const ta = $('#ai-t', p);
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-  $('#ai-send', p).onclick = () => send();
+  $('#ai-send', p).onclick = () => (busy ? ctrl?.abort('stop') : send());
   $('#ai-x', p).onclick = closeAssistant;
-  $('#ai-new', p).onclick = () => { convo++; ctrl?.abort('stop'); chat = []; save(); image = null; draw(); };
+  $('#ai-new', p).onclick = () => { convo++; ctrl?.abort('stop'); chat = []; live = { text: '', status: '' }; save(); image = null; draw(); };
   $('#ai-img', p).onchange = async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { image = await resizeImage(f, 1600); drawImg(); } catch { toast('No se pudo leer la imagen', 'err'); } };
   p.addEventListener('click', (e) => {
     const a = e.target.closest('[data-nav-ai]'); if (a && matchMedia('(max-width: 900px)').matches) closeAssistant();
@@ -116,37 +134,83 @@ function draw() {
       : `<div class="ai-msg a${m.error ? ' err' : ''}"><div class="bub">${m.error ? `${icon('alert', 16)} ${esc(m.text)}` : md(m.text)}
           ${m.actions?.length ? `<div class="ai-acts">${m.actions.map((a, j) => `<button class="btn wa sm" data-wa="${i}:${j}">${icon('wa', 15)} ${esc(a.label)}</button>`).join('')}</div>` : ''}
           <div class="ai-meta">${m.tools?.length ? `<span>${icon('db', 12)} Consultó: ${esc(m.tools.map((t) => TOOL_NAMES[t] || t).join(', '))}</span>` : '<span></span>'}${m.error ? '' : `<button class="btn ghost sm" data-copy="${i}">${icon('copy', 13)} Copiar</button>`}</div></div></div>`).join('')
-      + (busy ? `<div class="ai-msg a"><div class="bub ai-typing"><span></span><span></span><span></span> Pensando… <button class="btn ghost sm" data-ai-stop>Detener</button></div></div>` : '');
+      + (busy ? (live.text
+        ? `<div class="ai-msg a"><div class="bub">${md(live.text)}<div class="mt-s"><button class="btn ghost sm" data-ai-stop>Detener</button></div></div></div>`
+        : `<div class="ai-msg a"><div class="bub ai-typing"><span></span><span></span><span></span> ${esc(live.status || 'Pensando…')} <button class="btn ghost sm" data-ai-stop>Detener</button></div></div>`) : '');
   }
   body.scrollTop = body.scrollHeight;
-  const b = $('#ai-send'); if (b) b.disabled = busy;
+  const b = $('#ai-send'); if (b) { b.innerHTML = icon(busy ? 'x' : 'send'); b.title = busy ? 'Detener' : 'Enviar (Enter)'; b.disabled = false; }
 }
+let raf = 0;
+const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
 async function send(text) {
+  ensureOwner();
   const ta = $('#ai-t');
   const t = String(text ?? ta.value).trim();
   if (!t || busy) return;
   ta.value = ''; ta.style.height = 'auto';
   chat.push({ role: 'user', text: t, img: !!image });
   const img = image; image = null; drawImg();
-  busy = true; draw(); save();
+  busy = true; live = { text: '', status: 'Pensando…' }; draw(); save();
   ctrl = new AbortController();
   const c = ctrl; const my = convo;
   const timer = setTimeout(() => c.abort('timeout'), CLIENT_TIMEOUT_MS);
+  const payload = { messages: chat.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })), order_id: ctxOrder?.id, image: img || undefined };
   try {
-    const r = await api('/ai/chat', { method: 'POST', signal: c.signal, body: { messages: chat.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text })), order_id: ctxOrder?.id, image: img || undefined } });
-    if (my === convo) chat.push({ role: 'assistant', text: r.reply, tools: r.tools, actions: r.actions });
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(payload), credentials: 'same-origin', signal: c.signal,
+    });
+    if (res.status === 401) {
+      const d = await res.json().catch(() => ({}));
+      const msg = d.error || 'Sesión expirada. Volvé a ingresar.';
+      dispatchEvent(new CustomEvent('ct:session-ended', { detail: msg }));
+      throw new Error(msg);
+    }
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || `Error ${res.status}`); }
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('text/event-stream') || !res.body) {
+      const r = await res.json();
+      if (my === convo) chat.push({ role: 'assistant', text: r.reply, tools: r.tools, actions: r.actions });
+    } else {
+      const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''; let done = null; let streamErr = null;
+      const handle = (ev) => {
+        if (my !== convo) return;
+        if (ev.type === 'status') { live.status = ev.text || 'Pensando…'; redraw(); }
+        else if (ev.type === 'delta') { live.text += ev.text || ''; redraw(); }
+        else if (ev.type === 'reset') { live.text = ''; redraw(); }
+        else if (ev.type === 'done') done = ev;
+        else if (ev.type === 'error') streamErr = ev.message || 'Error en la consulta';
+      };
+      for (;;) {
+        const { value, done: end } = await reader.read(); if (end) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (line.startsWith('data:')) { try { handle(JSON.parse(line.slice(5).trim())); } catch { /* ignorar */ } }
+        }
+      }
+      if (my === convo) {
+        if (streamErr) chat.push({ role: 'assistant', text: streamErr, error: true });
+        else if (done) chat.push({ role: 'assistant', text: done.reply, tools: done.tools, actions: done.actions });
+        else if (live.text) chat.push({ role: 'assistant', text: live.text });
+        else chat.push({ role: 'assistant', text: 'Se cortó la respuesta. Probá de nuevo.', error: true });
+      }
+    }
   } catch (e) {
-    if (my !== convo) return; // se empezó una conversación nueva
-    const text = !c.signal.aborted ? (e.message === 'Failed to fetch' || /network|load failed/i.test(e.message) ? 'Se cortó la conexión con CharTech. Revisá internet y probá de nuevo.' : e.message)
+    if (my !== convo) return; // se empezó una conversación nueva o se cerró sesión
+    const msg = !c.signal.aborted ? (e.message === 'Failed to fetch' || /network|load failed/i.test(e.message) ? 'Se cortó la conexión con CharTech. Revisá internet y probá de nuevo.' : e.message)
       : c.signal.reason === 'stop' ? 'Consulta detenida.'
         : 'La IA no respondió a tiempo. Probá de nuevo, con una pregunta más concreta, o elegí un modelo más rápido en Configuración → Inteligencia artificial.';
-    chat.push({ role: 'assistant', text, error: true });
-  } finally { clearTimeout(timer); if (ctrl === c) ctrl = null; busy = false; save(); draw(); }
+    chat.push({ role: 'assistant', text: msg, error: true });
+  } finally { clearTimeout(timer); if (ctrl === c) ctrl = null; live = { text: '', status: '' }; busy = false; save(); draw(); }
 }
 export function openAssistant({ prompt, order, fresh = false } = {}) {
   if (!aiOn()) { toast(state.user?.role === 'admin' ? 'Primero configurá la IA en Configuración → Inteligencia artificial' : 'El asistente de IA no está habilitado para tu usuario', 'err'); return; }
+  ensureOwner();
   const p = panel();
-  if (fresh) { convo++; ctrl?.abort('stop'); chat = []; }
+  if (fresh) { convo++; ctrl?.abort('stop'); chat = []; live = { text: '', status: '' }; }
   if (order !== undefined) ctxOrder = order ? { id: order.id, code: order.code } : null;
   p.classList.add('open'); document.body.classList.add('ai-open');
   drawCtx(); drawImg(); draw();

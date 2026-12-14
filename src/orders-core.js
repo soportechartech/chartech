@@ -54,11 +54,16 @@ export function setStatus(order, statusId, user, note = '', isPublic = true) {
   const st = q.get('SELECT * FROM statuses WHERE id=?', statusId);
   if (!st) throw bad('Estado inválido');
   q.run("UPDATE orders SET status_id=?, updated_at=datetime('now','localtime') WHERE id=?", st.id, order.id);
-  if (st.kind === 'delivered' && !order.delivered_at) {
-    const wd = warrantyDays(order);
-    q.run("UPDATE orders SET delivered_at=datetime('now','localtime'), warranty_days=?, warranty_until=date('now','localtime',?) WHERE id=?", wd, `+${wd} days`, order.id);
+  if (st.kind === 'delivered') {
+    if (!order.warranty_until) {
+      const wd = warrantyDays(order);
+      q.run("UPDATE orders SET delivered_at=COALESCE(delivered_at,datetime('now','localtime')), warranty_days=?, warranty_until=date('now','localtime',?) WHERE id=?", wd, `+${wd} days`, order.id);
+    }
+  } else if (st.kind === 'cancelled') {
+    if (!order.delivered_at) q.run("UPDATE orders SET delivered_at=datetime('now','localtime') WHERE id=?", order.id);
+  } else if (['delivered', 'cancelled'].includes(order.status_kind)) {
+    q.run('UPDATE orders SET delivered_at=NULL, warranty_until=NULL WHERE id=?', order.id);
   }
-  if (st.kind === 'cancelled' && !order.delivered_at) q.run("UPDATE orders SET delivered_at=datetime('now','localtime') WHERE id=?", order.id);
   addEvent(order.id, 'status', `Estado: ${st.name}${note ? ' — ' + note : ''}`, isPublic, user?.id);
   return st;
 }

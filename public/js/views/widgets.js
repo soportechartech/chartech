@@ -23,7 +23,9 @@ function phoneSvg(side, marks) {
     : '<rect x="4" y="2" width="92" height="196" rx="14" fill="var(--surface)" stroke="var(--text-2)" stroke-width="2"/><rect x="12" y="12" width="34" height="42" rx="9" fill="var(--surface-2)" stroke="var(--faint)"/><circle cx="23" cy="24" r="6" fill="none" stroke="var(--text-2)"/><circle cx="35" cy="24" r="6" fill="none" stroke="var(--text-2)"/><circle cx="23" cy="41" r="6" fill="none" stroke="var(--text-2)"/>';
   const ms = marks.map((m, i) => ({ ...m, n: i + 1 })).filter((m) => m.side === side).map((m) => {
     const c = (MARK_TYPES[m.type] || MARK_TYPES.otro)[1];
-    return `<circle cx="${m.x}" cy="${m.y * 2}" r="6" fill="${c}" stroke="#fff" stroke-width="1.5"/><text x="${m.x}" y="${m.y * 2 + 2.6}" font-size="7" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">${m.n}</text>`;
+    const x = Math.min(100, Math.max(0, Number(m.x) || 0));
+    const y = Math.min(100, Math.max(0, Number(m.y) || 0));
+    return `<circle cx="${x}" cy="${y * 2}" r="6" fill="${c}" stroke="#fff" stroke-width="1.5"/><text x="${x}" y="${y * 2 + 2.6}" font-size="7" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">${m.n}</text>`;
   }).join('');
   return `<svg class="phone" data-side="${side}" viewBox="0 0 100 200" width="110">${body}${ms}</svg>`;
 }

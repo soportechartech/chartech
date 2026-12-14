@@ -128,7 +128,7 @@ r.post('/', h((req) => {
     const res = q.run(`INSERT INTO orders(token,customer_id,device_type,brand,model,model_id,imei,color,unlock_type,unlock_code,problem,accessories,checklist_in,damages,status_id,technician_id,priority,due_date,internal_notes,warranty_of,appointment_id,created_by)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       randToken(14), customerId, cleanDeviceType(b.device_type), str(b.brand), str(b.model), modelId, str(b.imei), str(b.color), str(b.unlock_type), encUnlock(b.unlock_code), str(b.problem), str(b.accessories),
-      JSON.stringify(b.checklist_in || {}), JSON.stringify(b.damages || []), first.id, b.technician_id || null, b.priority || 'normal', str(b.due_date) || null,
+      JSON.stringify(b.checklist_in || {}), JSON.stringify(cleanDamages(b.damages)), first.id, b.technician_id || null, b.priority || 'normal', str(b.due_date) || null,
       str(b.internal_notes), b.warranty_of || null, b.appointment_id || null, req.user.id);
     const oid = res.lastInsertRowid;
     q.run('UPDATE orders SET code=? WHERE id=?', `CT-${String(oid).padStart(5, '0')}`, oid);
@@ -150,13 +150,27 @@ r.post('/', h((req) => {
   return getOrder(id);
 }));
 
+const DAMAGE_SIDES = ['front', 'back'];
+const DAMAGE_TYPES = ['rayon', 'golpe', 'roto', 'otro'];
+function cleanDamages(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 60).map((m) => ({
+    side: DAMAGE_SIDES.includes(m?.side) ? m.side : 'front',
+    x: Math.min(100, Math.max(0, Math.round(num(m?.x)))),
+    y: Math.min(100, Math.max(0, Math.round(num(m?.y)))),
+    type: DAMAGE_TYPES.includes(m?.type) ? m.type : 'otro',
+    ...(str(m?.note) ? { note: str(m.note).slice(0, 200) } : {}),
+  }));
+}
+
 const EDITABLE = ['device_type', 'brand', 'model', 'imei', 'color', 'unlock_type', 'unlock_code', 'problem', 'accessories', 'technician_id', 'priority', 'due_date', 'diagnosis', 'internal_notes', 'warranty_days', 'customer_id'];
 r.put('/:id', h((req) => {
   const o = getOrder(req.params.id);
   const b = req.body || {};
   const sets = []; const p = [];
   for (const k of EDITABLE) if (k in b) { sets.push(`${k}=?`); p.push(b[k] === '' ? null : b[k]); }
-  for (const k of ['checklist_in', 'checklist_out', 'damages']) if (k in b) { sets.push(`${k}=?`); p.push(JSON.stringify(b[k])); }
+  for (const k of ['checklist_in', 'checklist_out']) if (k in b) { sets.push(`${k}=?`); p.push(JSON.stringify(b[k])); }
+  if ('damages' in b) { sets.push('damages=?'); p.push(JSON.stringify(cleanDamages(b.damages))); }
   if ('brand' in b || 'model' in b) { sets.push('model_id=?'); p.push(ensureModel(b.brand ?? o.brand, b.model ?? o.model)); }
   if ('device_type' in b) p[sets.indexOf('device_type=?')] = cleanDeviceType(b.device_type);
   if ('unlock_code' in b) p[sets.indexOf('unlock_code=?')] = encUnlock(b.unlock_code);
@@ -177,6 +191,8 @@ r.delete('/:id', perm('orders.delete'), h((req) => {
     for (const it of orderItems(o.id)) removeItem(o, it, req.user);
     for (const ph of q.all('SELECT filename FROM order_photos WHERE order_id=?', o.id)) fs.rmSync(path.join(UPLOADS_DIR, ph.filename), { force: true });
     q.run('UPDATE cash_movements SET order_id=NULL WHERE order_id=?', o.id);
+    q.run('DELETE FROM account_movements WHERE order_id=?', o.id);
+    q.run('UPDATE appointments SET order_id=NULL WHERE order_id=?', o.id);
     q.run('UPDATE orders SET warranty_of=NULL WHERE warranty_of=?', o.id);
     q.run('DELETE FROM orders WHERE id=?', o.id);
   });
@@ -307,6 +323,7 @@ r.post('/:id/budget/answer', h((req) => {
 
 r.post('/:id/deliver', h((req) => {
   const o = getOrder(req.params.id);
+  if (o.status_kind === 'delivered') throw bad('Esta orden ya fue entregada');
   const b = req.body || {};
   tx(() => {
     if (b.checklist_out) q.run('UPDATE orders SET checklist_out=? WHERE id=?', JSON.stringify(b.checklist_out), o.id);

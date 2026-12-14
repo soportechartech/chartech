@@ -55,7 +55,7 @@ export async function customer(el, [id]) {
   </div></div>`;
   $$('tr[data-o]').forEach((tr) => tr.onclick = () => { location.hash = `#/ordenes/${tr.dataset.o}`; });
   $('#ed').onclick = () => customerForm(c, () => customer(el, [id]));
-  if ($('#rm')) $('#rm').onclick = async () => { if (await confirmBox('¿Eliminar este cliente?', { ok: 'Eliminar', danger: true })) { await api.del(`/customers/${c.id}`).catch(fail); location.hash = '#/clientes'; } };
+  if ($('#rm')) $('#rm').onclick = async () => { if (await confirmBox('¿Eliminar este cliente?', { ok: 'Eliminar', danger: true })) { try { await api.del(`/customers/${c.id}`); location.hash = '#/clientes'; } catch (e) { fail(e); } } };
   if ($('#ac-p')) $('#ac-p').onclick = () => accountModal(c, 'pago', () => customer(el, [id]));
   if ($('#ac-c')) $('#ac-c').onclick = () => accountModal(c, 'cargo', () => customer(el, [id]));
 }
@@ -94,7 +94,7 @@ export async function agenda(el, _, query) {
     const t = todayISO();
     $('#wk').innerHTML = `<div class="muted mb">Semana del ${fdate(start)} al ${fdate(end)}</div><div class="week">${[0, 1, 2, 3, 4, 5, 6].map((i) => { const d = addDays(start, i); const dd = new Date(d + 'T12:00:00');
       return `<div class="day ${d === t ? 'today' : ''}"><div class="day-h"><b>${dd.toLocaleDateString('es-AR', { weekday: 'long' })}</b><span>${dd.getDate()}</span></div><div class="day-b">
-      ${list.filter((a) => a.date === d).map((a) => `<div class="appt ${a.status}" data-a="${a.id}"><b>${esc(a.time || '--:--')} · ${esc(a.display_name)}</b>${esc(a.device || '')}${a.reason ? ` — ${esc(a.reason)}` : ''}</div>`).join('')}
+      ${list.filter((a) => a.date === d).map((a) => `<div class="appt ${esc(a.status)}" data-a="${a.id}"><b>${esc(a.time || '--:--')} · ${esc(a.display_name)}</b>${esc(a.device || '')}${a.reason ? ` — ${esc(a.reason)}` : ''}</div>`).join('')}
       <div class="add-day" data-d="${d}">+ turno</div></div></div>`; }).join('')}</div>`;
     $$('[data-a]').forEach((x) => x.onclick = () => form(list.find((a) => String(a.id) === x.dataset.a)));
     $$('[data-d]').forEach((x) => x.onclick = () => form({ date: x.dataset.d }));

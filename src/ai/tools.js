@@ -1,19 +1,22 @@
-// Herramientas (solo lectura) que Gemini puede usar para consultar el sistema.
+// Herramientas (solo lectura) que la IA puede usar para consultar el sistema.
 // Cada herramienta exige el mismo permiso que la pantalla equivalente, así la IA nunca muestra
-// a un usuario algo que su rol no puede ver. Nunca se envían a Gemini teléfonos, emails, DNI,
-// direcciones ni claves de desbloqueo de los clientes.
-import { DatabaseSync } from 'node:sqlite';
+// a un usuario algo que su rol no puede ver. Nunca se envían a la IA teléfonos, emails, DNI,
+// direcciones, IMEI ni claves de desbloqueo de los clientes.
+import { fork } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { q, DB_FILE } from '../db.js';
 import { can } from '../auth.js';
 import { getSettings, waLink } from '../util.js';
 import { ORDER_SELECT, withBalance, orderItems } from '../orders-core.js';
 import { computeReport } from '../api/admin.js';
+import { scrub } from './privacy.js';
 
 export const today = () => q.get("SELECT date('now','localtime') d").d;
 const dev = (o) => [o.brand, o.model].filter(Boolean).join(' ') || 'Equipo';
 const isoDate = (v, d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim()) ? String(v).trim() : d);
 const lim = (v, d, max) => Math.min(max, Math.max(1, parseInt(v, 10) || d));
-const cut = (s, n = 200) => { const t = String(s ?? '').trim(); return t.length > n ? t.slice(0, n) + '…' : t || null; };
+const cut = (s, n = 200) => { const t = scrub(String(s ?? '').trim()); return t.length > n ? t.slice(0, n) + '…' : t || null; };
 const like = (s) => `%${String(s || '').trim()}%`;
 const shiftDays = (iso, n) => q.get('SELECT date(?, ?) d', iso, `${n >= 0 ? '+' : ''}${n} days`).d;
 const OPEN = "s.kind NOT IN ('delivered','cancelled')";
@@ -37,7 +40,7 @@ export function findOrder(ref) {
 const zone = (m) => `${m.y < 33 ? 'arriba' : m.y > 66 ? 'abajo' : 'centro'}${m.x < 33 ? ' izquierda' : m.x > 66 ? ' derecha' : ''}`;
 const MARKS = { rayon: 'rayón', golpe: 'golpe/abolladura', roto: 'rotura/fisura', otro: 'otro' };
 export function describeDamages(d) {
-  return (Array.isArray(d) ? d : []).map((m) => `${MARKS[m.type] || m.type || 'marca'} en ${m.side === 'back' ? 'dorso' : 'frente'} (${zone(m)})${m.note ? `: ${m.note}` : ''}`);
+  return (Array.isArray(d) ? d : []).map((m) => `${MARKS[m.type] || m.type || 'marca'} en ${m.side === 'back' ? 'dorso' : 'frente'} (${zone(m)})${m.note ? `: ${scrub(String(m.note))}` : ''}`);
 }
 export function describeChecklist(c) {
   const out = { funciona: [], falla: [], sin_probar: [] };
@@ -45,12 +48,12 @@ export function describeChecklist(c) {
   return out;
 }
 export function orderDetail(o, user) {
-  const items = orderItems(o.id).map((i) => ({ tipo: i.kind, descripcion: i.description, cantidad: i.qty, precio_unitario: i.unit_price, ...(can(user, 'finance') ? { costo_unitario: i.unit_cost } : {}) }));
+  const items = orderItems(o.id).map((i) => ({ tipo: i.kind, descripcion: scrub(i.description), cantidad: i.qty, precio_unitario: i.unit_price, ...(can(user, 'finance') ? { costo_unitario: i.unit_cost } : {}) }));
   const events = q.all('SELECT e.message, e.public, e.created_at, u.name user_name FROM order_events e LEFT JOIN users u ON u.id=e.user_id WHERE order_id=? ORDER BY e.id DESC LIMIT 25', o.id)
     .map((e) => ({ fecha: e.created_at, quien: e.user_name || null, texto: cut(e.message, 300), visible_cliente: !!e.public }));
   return {
-    ...slimOrder(o), color: o.color || null, accesorios_entregados: o.accessories || null, tiene_bloqueo: !!o.unlock_type,
-    falla_reportada: o.problem || null, diagnostico: o.diagnosis || null, notas_internas: o.internal_notes || null,
+    ...slimOrder(o), color: o.color || null, accesorios_entregados: o.accessories ? scrub(o.accessories) : null, tiene_bloqueo: !!o.unlock_type,
+    falla_reportada: o.problem ? scrub(o.problem) : null, diagnostico: o.diagnosis ? scrub(o.diagnosis) : null, notas_internas: o.internal_notes ? scrub(o.internal_notes) : null,
     checklist_ingreso: describeChecklist(o.checklist_in), danos_visibles: describeDamages(o.damages),
     trabajos: items, pagado: o.paid, a_cuenta_corriente: o.on_account,
     presupuesto_enviado: o.budget_sent_at, presupuesto_respondido: o.budget_answered_at,
@@ -73,7 +76,7 @@ export function similarRepairs({ modelo, falla, excluir } = {}, limit = 10) {
   return q.all(`${ORDER_SELECT} WHERE ${where.join(' AND ')} ORDER BY o.id DESC LIMIT ?`, ...p, limit).map((o) => {
     withBalance(o);
     return { codigo: o.code, link: `#/ordenes/${o.id}`, equipo: dev(o), falla: cut(o.problem, 200), diagnostico: cut(o.diagnosis, 300), resultado: o.status_name,
-      trabajos: orderItems(o.id).filter((i) => i.unit_price > 0 || i.kind === 'repuesto').map((i) => `${i.description}${i.unit_price ? ` ($${i.unit_price})` : ''}`), fecha: o.created_at };
+      trabajos: orderItems(o.id).filter((i) => i.unit_price > 0 || i.kind === 'repuesto').map((i) => `${scrub(i.description)}${i.unit_price ? ` ($${i.unit_price})` : ''}`), fecha: o.created_at };
   });
 }
 
@@ -98,29 +101,41 @@ export function partsFor(modelo, limit = 15) {
 }
 
 // ---------- Consulta SQL de solo lectura (solo administradores) ----------
-let roDb = null;
-const SECRET_COLS = new Set(['password_hash', 'token', 'unlock_code', 'phone', 'email', 'dni', 'address']);
-const SECRET_RE = /\b(sessions|settings|password_hash|token|unlock_code|phone|email|dni|address|ai_usage)\b/i;
-function readOnlyDb() {
-  if (!roDb) roDb = new DatabaseSync(DB_FILE, { readOnly: true });
-  return roDb;
-}
+const SECRET_COLS = new Set(['password_hash', 'token', 'public_token', 'unlock_code', 'phone', 'email', 'dni', 'address', 'imei', 'imei2', 'serial']);
+const SECRET_RE = /\b(sessions|settings|password_hash|token|public_token|unlock_code|phone|email|dni|address|imei|imei2|serial|ai_usage|pragma|attach|load_extension)\b/i;
+const SQL_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'sql-worker.js');
+const SQL_TIMEOUT_MS = Number(process.env.AI_SQL_TIMEOUT_MS) || 3000;
 export function schemaText() {
   const tables = q.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('sessions','settings','ai_usage') AND name NOT LIKE 'sqlite_%' ORDER BY name");
   return tables.map(({ name }) => `${name}(${q.all(`PRAGMA table_info(${name})`).map((c) => c.name).filter((c) => !SECRET_COLS.has(c)).join(',')})`).join('; ');
 }
+// La consulta corre en un proceso aparte sobre una copia en memoria sin tablas ni columnas privadas,
+// con tiempo máximo: no puede leer datos privados (ni con CTE) ni trabar el servidor.
 function runSql(sql) {
   const s = String(sql || '').trim().replace(/;\s*$/, '');
   if (!/^(select|with)\b/i.test(s)) throw new Error('Solo se permiten consultas SELECT');
   if (s.includes(';')) throw new Error('Una sola consulta por vez');
-  if (SECRET_RE.test(s)) throw new Error('Esa consulta usa datos privados (contactos, claves o sesiones) que no se comparten con la IA');
-  const rows = [];
-  for (const r of readOnlyDb().prepare(s).iterate()) {
-    for (const k of Object.keys(r)) if (SECRET_COLS.has(k)) delete r[k];
-    rows.push(r);
-    if (rows.length >= 200) break;
-  }
-  return { filas: rows.length, datos: rows, nota: rows.length >= 200 ? 'Se cortó en 200 filas' : undefined };
+  if (SECRET_RE.test(s)) throw new Error('Esa consulta usa datos privados (contactos, IMEI, claves o sesiones) que no se comparten con la IA');
+  return new Promise((resolve, reject) => {
+    const child = fork(SQL_WORKER, [], { execArgv: ['--no-warnings'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    let done = false;
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); child.kill('SIGKILL'); fn(v); };
+    const timer = setTimeout(() => finish(reject, new Error(`La consulta tardó más de ${SQL_TIMEOUT_MS / 1000} segundos y se canceló. Probá una consulta más simple.`)), SQL_TIMEOUT_MS);
+    child.on('message', (m) => {
+      if (m.error) return finish(reject, new Error(m.error));
+      const rows = m.rows.map((r) => {
+        for (const k of Object.keys(r)) {
+          if (SECRET_COLS.has(k)) delete r[k];
+          else if (typeof r[k] === 'string') r[k] = scrub(r[k]);
+        }
+        return r;
+      });
+      finish(resolve, { filas: rows.length, datos: rows, nota: rows.length >= 200 ? 'Se cortó en 200 filas' : undefined });
+    });
+    child.on('error', (e) => finish(reject, e));
+    child.on('exit', () => finish(reject, new Error('La consulta terminó sin resultado')));
+    child.send({ file: DB_FILE, sql: s, max: 200 });
+  });
 }
 
 // ---------- Declaración de herramientas ----------
@@ -149,7 +164,7 @@ export function toolsFor(user, ctx) {
       entregadas_hoy: q.get('SELECT COUNT(*) n FROM orders WHERE date(delivered_at)=?', t).n,
     };
     if (can(user, 'agenda')) out.turnos_de_hoy = q.all("SELECT a.time hora, COALESCE(c.name,a.name) cliente, a.device equipo, a.reason motivo, a.status estado FROM appointments a LEFT JOIN customers c ON c.id=a.customer_id WHERE a.date=? AND a.status<>'cancelado' ORDER BY a.time", t);
-    if (can(user, 'stock.view')) out.productos_con_stock_bajo = q.get('SELECT COUNT(*) n FROM products WHERE active=1 AND stock<=min_stock AND min_stock>0').n;
+    if (can(user, 'stock.view')) out.productos_con_stock_bajo = q.get('SELECT COUNT(*) n FROM products WHERE active=1 AND stock<=min_stock').n;
     return out;
   });
 

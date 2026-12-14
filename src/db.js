@@ -28,10 +28,10 @@ export const q = {
 let depth = 0;
 export function tx(fn) {
   if (depth > 0) return fn();
-  depth++;
   db.exec('BEGIN');
+  depth++;
   try { const r = fn(); db.exec('COMMIT'); return r; }
-  catch (e) { db.exec('ROLLBACK'); throw e; }
+  catch (e) { try { db.exec('ROLLBACK'); } catch { /* ya cerrada */ } throw e; }
   finally { depth--; }
 }
 

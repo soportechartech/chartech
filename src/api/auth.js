@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { q } from '../db.js';
 import { h, bad, getSettings } from '../util.js';
 import { aiConfig, aiAllowed, aiReady } from '../ai/llm.js';
-import { createSession, destroySession, hashPw, checkPw, permsOf, requireAuth, loginGuard, loginFailed, loginOk, ROLES, IDLE_MINUTES } from '../auth.js';
+import { createSession, destroySession, revokeOtherSessions, hashPw, checkPw, permsOf, requireAuth, loginGuard, loginFailed, loginOk, ROLES, IDLE_MINUTES } from '../auth.js';
 
 const r = Router();
 const PUBLIC_SETTINGS = ['business_name', 'business_tagline', 'phone', 'whatsapp', 'email', 'address', 'instagram', 'hours', 'public_url', 'wa_country',
@@ -67,6 +67,7 @@ r.post('/password', requireAuth, h((req) => {
   if (!checkPw(current || '', u.password_hash)) throw bad('La contraseña actual no es correcta');
   if (!password || String(password).length < 6) throw bad('La nueva contraseña debe tener al menos 6 caracteres');
   q.run('UPDATE users SET password_hash=? WHERE id=?', hashPw(password), u.id);
+  revokeOtherSessions(req, u.id);
   return { ok: true };
 }));
 export default r;

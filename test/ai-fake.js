@@ -22,9 +22,10 @@ export async function startFakeAi() {
           { name: 'models/gemini-3.8-flash-tts', displayName: 'TTS', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/gemini-embedding-2', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
         ] });
-        const m = p.match(/models\/([^:]+):generateContent$/);
+        const m = p.match(/models\/([^:]+):(generateContent|streamGenerateContent)$/);
         if (m) {
           const model = decodeURIComponent(m[1]);
+          const isStream = m[2] === 'streamGenerateContent';
           for (const f of body.tools?.[0]?.functionDeclarations || []) if (f.parameters && !Object.keys(f.parameters.properties || {}).length) log.emptyParams++;
           counters[model] = (counters[model] || 0) + 1;
           if (model === 'gemini-down') return send(res, 503, { error: { code: 503, message: 'The model is overloaded. Please try again later.', status: 'UNAVAILABLE' } });
@@ -34,6 +35,18 @@ export async function startFakeAi() {
           const wantsTool = body.tools && body.toolConfig?.functionCallingConfig?.mode !== 'NONE' && !hasResp && /resumen/i.test(JSON.stringify(last));
           const parts = wantsTool ? [{ functionCall: { name: 'resumen_taller', args: {} }, thoughtSignature: 'firma-123' }]
             : [{ text: hasResp ? `Listo (${model}): revisé el taller.` : body.generationConfig?.responseMimeType === 'application/json' ? '{"resumen":"Pin de carga","causas":[],"pruebas":[]}' : `OK, CharTech conectado (${model}).` }];
+          if (isStream) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+            if (wantsTool) {
+              res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 }, modelVersion: model })}\n\n`);
+              return;
+            }
+            const full = parts[0].text;
+            const mid = Math.ceil(full.length / 2);
+            res.write(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: full.slice(0, mid) }] } }] })}\n\n`);
+            res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: full.slice(mid) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 }, modelVersion: model })}\n\n`);
+            return;
+          }
           return send(res, 200, { candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 }, modelVersion: model });
         }
       }

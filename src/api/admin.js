@@ -30,19 +30,28 @@ r.get('/cash', perm('cash'), h((req) => {
   }
   return { from, to, rows, ingresos, egresos, neto: ingresos - egresos, byMethod };
 }));
+const EXPENSE_KINDS = ['variable', 'fijo'];
+const APPT_STATUSES = ['pendiente', 'confirmado', 'cumplido', 'cancelado'];
+const STATUS_KINDS = ['open', 'budget', 'waiting', 'repair', 'ready', 'delivered', 'cancelled'];
+const cleanColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(String(c || '').trim()) ? String(c).trim() : '#71717A');
+
 r.post('/cash', perm('cash'), h((req) => {
   const b = req.body || {};
   const amount = num(b.amount);
   if (amount <= 0) throw bad('Monto inválido');
   if (!['ingreso', 'egreso'].includes(b.type)) throw bad('Tipo inválido');
+  const expenseKind = b.type === 'egreso' ? (EXPENSE_KINDS.includes(b.expense_kind) ? b.expense_kind : 'variable') : null;
   q.run('INSERT INTO cash_movements(type,category,method,amount,description,expense_kind,user_id) VALUES(?,?,?,?,?,?,?)',
-    b.type, str(b.category) || (b.type === 'ingreso' ? 'Otros ingresos' : 'Otros gastos'), b.method || 'Efectivo', amount, str(b.description), b.type === 'egreso' ? b.expense_kind || 'variable' : null, req.user.id);
+    b.type, str(b.category) || (b.type === 'ingreso' ? 'Otros ingresos' : 'Otros gastos'), b.method || 'Efectivo', amount, str(b.description), expenseKind, req.user.id);
   return { ok: true };
 }));
 r.delete('/cash/:id', perm('finance'), h((req) => {
   const m = q.get('SELECT * FROM cash_movements WHERE id=?', req.params.id);
   if (!m) throw bad('Movimiento no encontrado');
   if (m.sale_id) throw bad('Este movimiento pertenece a una venta: anulá la venta');
+  if (m.purchase_id) throw bad('Este movimiento pertenece a una compra recibida y no se puede borrar desde caja');
+  if (m.device_id) throw bad('Este movimiento pertenece a un equipo: anulalo desde la ficha del equipo');
+  if (m.category === 'Cobro cuenta corriente') throw bad('Este movimiento corresponde a un cobro de cuenta corriente y no se puede borrar desde caja');
   q.run('DELETE FROM cash_movements WHERE id=?', m.id);
   return { ok: true };
 }));
@@ -58,16 +67,18 @@ r.post('/appointments', perm('agenda'), h((req) => {
   const b = req.body || {};
   if (!b.date) throw bad('Elegí una fecha');
   if (!b.customer_id && !str(b.name)) throw bad('Indicá el cliente');
+  const st = APPT_STATUSES.includes(b.status) ? b.status : 'pendiente';
   const id = q.run(`INSERT INTO appointments(${A_FIELDS.join(',')},user_id) VALUES(?,?,?,?,?,?,?,?,?,?)`,
-    b.customer_id || null, str(b.name), str(b.phone), b.date, str(b.time), num(b.duration, 30), str(b.device), str(b.reason), b.status || 'pendiente', req.user.id).lastInsertRowid;
+    b.customer_id || null, str(b.name), str(b.phone), b.date, str(b.time), num(b.duration, 30), str(b.device), str(b.reason), st, req.user.id).lastInsertRowid;
   return q.get(`${A_SELECT} WHERE a.id=?`, id);
 }));
 r.put('/appointments/:id', perm('agenda'), h((req) => {
   const cur = q.get('SELECT * FROM appointments WHERE id=?', req.params.id);
   if (!cur) throw bad('Turno no encontrado');
   const b = { ...cur, ...req.body };
+  const st = APPT_STATUSES.includes(b.status) ? b.status : cur.status || 'pendiente';
   q.run(`UPDATE appointments SET ${A_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`,
-    b.customer_id || null, str(b.name), str(b.phone), b.date, str(b.time), num(b.duration, 30), str(b.device), str(b.reason), b.status || 'pendiente', cur.id);
+    b.customer_id || null, str(b.name), str(b.phone), b.date, str(b.time), num(b.duration, 30), str(b.device), str(b.reason), st, cur.id);
   return q.get(`${A_SELECT} WHERE a.id=?`, cur.id);
 }));
 r.delete('/appointments/:id', perm('agenda'), h((req) => { q.run('DELETE FROM appointments WHERE id=?', req.params.id); return { ok: true }; }));
@@ -126,13 +137,18 @@ export function computeReport(from, to) {
     FROM orders o JOIN statuses s ON s.id=o.status_id WHERE s.kind='delivered' AND date(o.delivered_at) BETWEEN ? AND ?`, from, to);
   const repairs = delivered.reduce((a, o) => ({ n: a.n + 1, total: a.total + o.total, cost: a.cost + o.cost }), { n: 0, total: 0, cost: 0 });
   const salesTot = R('SELECT COUNT(*) n, COALESCE(SUM(s.total),0) total, COALESCE(SUM((SELECT SUM(qty*unit_cost) FROM sale_items WHERE sale_id=s.id)),0) cost FROM sales s WHERE date(s.created_at) BETWEEN ? AND ?');
-  const expensesOp = R("SELECT COALESCE(SUM(amount),0) v FROM cash_movements WHERE type='egreso' AND category NOT IN ('Compra de repuestos','Compra de accesorios') AND date(created_at) BETWEEN ? AND ?").v;
+  // Excluye compras de stock/equipos (cuyo costo ya se resta al venderse) y devoluciones de señas; conserva comisiones de cobro.
+  const expensesOp = R(`SELECT COALESCE(SUM(amount),0) v FROM cash_movements
+    WHERE type='egreso' AND purchase_id IS NULL
+      AND (device_id IS NULL OR category='Comisiones de medios de pago')
+      AND category NOT IN ('Compra de repuestos','Compra de accesorios','Compra de equipos','Devolución de señas')
+      AND date(created_at) BETWEEN ? AND ?`).v;
   const daily = q.all("SELECT date(created_at) d, SUM(CASE WHEN type='ingreso' THEN amount ELSE 0 END) ingresos, SUM(CASE WHEN type='egreso' THEN amount ELSE 0 END) egresos FROM cash_movements WHERE date(created_at) BETWEEN ? AND ? GROUP BY d ORDER BY d", from, to);
   const byMethod = q.all("SELECT COALESCE(method,'Efectivo') k, SUM(amount) v FROM cash_movements WHERE type='ingreso' AND date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY v DESC", from, to);
   const incomeByCat = q.all("SELECT category k, SUM(amount) v FROM cash_movements WHERE type='ingreso' AND date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY v DESC", from, to);
   const expByCat = q.all("SELECT category k, SUM(amount) v, expense_kind kind FROM cash_movements WHERE type='egreso' AND date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY v DESC", from, to);
-  const topServices = q.all(`SELECT i.description k, COUNT(*) n, SUM(i.qty*i.unit_price) v FROM order_items i JOIN orders o ON o.id=i.order_id
-    WHERE i.kind='servicio' AND date(o.created_at) BETWEEN ? AND ? GROUP BY i.description ORDER BY n DESC LIMIT 10`, from, to);
+  const topServices = q.all(`SELECT i.description k, COUNT(*) n, SUM(i.qty*i.unit_price) v FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN statuses s ON s.id=o.status_id
+    WHERE i.kind='servicio' AND COALESCE(s.kind,'')<>'cancelled' AND date(o.created_at) BETWEEN ? AND ? GROUP BY i.description ORDER BY n DESC LIMIT 10`, from, to);
   const topProducts = q.all(`SELECT si.description k, SUM(si.qty) n, SUM(si.qty*si.unit_price) v FROM sale_items si JOIN sales s ON s.id=si.sale_id
     WHERE date(s.created_at) BETWEEN ? AND ? GROUP BY si.description ORDER BY n DESC LIMIT 10`, from, to);
   const byTech = q.all(`SELECT COALESCE(u.name,'Sin asignar') k, COUNT(*) n, SUM(COALESCE((SELECT SUM(qty*unit_price) FROM order_items WHERE order_id=o.id),0)) v
@@ -186,13 +202,20 @@ r.get('/statuses', h(() => q.all('SELECT * FROM statuses ORDER BY sort')));
 r.post('/statuses', perm('settings'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
+  const kind = STATUS_KINDS.includes(b.kind) ? b.kind : 'open';
   const sort = (q.get('SELECT MAX(sort) m FROM statuses').m || 0) + 1;
-  q.run('INSERT INTO statuses(name,color,sort,kind,template) VALUES(?,?,?,?,?)', str(b.name), b.color || '#71717A', sort, b.kind || 'open', str(b.template) || '');
+  q.run('INSERT INTO statuses(name,color,sort,kind,template) VALUES(?,?,?,?,?)', str(b.name), cleanColor(b.color), sort, kind, str(b.template) || '');
   return { ok: true };
 }));
 r.put('/statuses/:id', perm('settings'), h((req) => {
   const b = req.body || {};
-  q.run('UPDATE statuses SET name=?, color=?, kind=?, template=?, sort=? WHERE id=?', str(b.name), b.color, b.kind, str(b.template) || '', num(b.sort), req.params.id);
+  const cur = q.get('SELECT * FROM statuses WHERE id=?', req.params.id);
+  if (!cur) throw bad('Estado no encontrado');
+  const kind = STATUS_KINDS.includes(b.kind) ? b.kind : cur.kind;
+  if (cur.kind === 'delivered' && kind !== 'delivered' && q.get("SELECT COUNT(*) n FROM statuses WHERE kind='delivered'").n < 2) {
+    throw bad('Tiene que existir al menos un estado de tipo "Entregado"');
+  }
+  q.run('UPDATE statuses SET name=?, color=?, kind=?, template=?, sort=? WHERE id=?', str(b.name) || cur.name, cleanColor(b.color || cur.color), kind, str(b.template) || '', num(b.sort, cur.sort), cur.id);
   return { ok: true };
 }));
 r.delete('/statuses/:id', perm('settings'), h((req) => {

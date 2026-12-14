@@ -1,4 +1,4 @@
-import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
+import { aiTopButton, bindAiTop, resetAssistant } from './ai.js';
 import { openCamera, openCode } from './scan.js';
 import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading, dropdownGuard, lastActivity, markActivity } from './lib.js';
 
@@ -35,6 +35,13 @@ const NAV = [
   ['Sistema', [['#/config', 'settings', 'Configuración', 'settings']]],
 ];
 
+let bellTimer = null;
+let searchKeyHandler = null;
+function cleanupShell() {
+  if (bellTimer) { clearInterval(bellTimer); bellTimer = null; }
+  if (searchKeyHandler) { document.removeEventListener('keydown', searchKeyHandler); searchKeyHandler = null; }
+}
+
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('ct_theme', t); $$('[data-theme-ic]').forEach((b) => (b.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'))); }
 export const toggleTheme = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 
@@ -50,7 +57,7 @@ let loginNotice = '';
 function endSession(msg) {
   if (!state.user) return;
   state.user = null; loginNotice = msg || '';
-  closeAssistant(); sessionStorage.removeItem('ct_ai_chat_v1');
+  cleanupShell(); resetAssistant();
   $$('.modal-bg, .pop').forEach((m) => m.remove());
   if (location.hash !== '#/login') location.hash = '#/login'; else renderLogin();
 }
@@ -98,6 +105,7 @@ async function renderLogin() {
 
 // ---------- Estructura principal ----------
 function renderShell() {
+  cleanupShell();
   const u = state.user;
   $('#root').innerHTML = `<div class="app">
   <aside class="sidebar" id="sb">
@@ -132,7 +140,7 @@ function userMenu() {
   modal({ title: 'Mi cuenta', body: `<div class="row" style="margin-bottom:18px"><div class="avatar" style="width:46px;height:46px">${esc(initials(state.user.name))}</div><div><b>${esc(state.user.name)}</b><div class="muted small">@${esc(state.user.username)} · ${esc(state.user.role_name)}</div></div></div>
     <div class="section-t">Cambiar contraseña</div><form class="fg" id="pw"><label class="f">Contraseña actual<input type="password" name="current"></label><label class="f">Nueva contraseña<input type="password" name="password" minlength="6"></label></form>`,
   actions: [
-    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout'); state.user = null; closeAssistant(); sessionStorage.removeItem('ct_ai_chat_v1'); location.hash = '#/login'; renderLogin(); } },
+    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout').catch(() => {}); endSession(); } },
     { label: 'Guardar contraseña', cls: 'primary', onClick: async (el) => { const d = formData($('#pw', el)); if (!d.password) return toast('Escribí la nueva contraseña', 'err') || false; await api.post('/auth/password', d); toast('Contraseña actualizada'); } },
   ] });
 }
@@ -166,7 +174,8 @@ function setupSearch() {
   // Lector USB en el buscador: abre directamente lo escaneado
   input.addEventListener('scan', (e) => { dd.hidden = true; input.value = ''; input.blur(); openCode(e.detail.code); });
   $('#scanb').onclick = () => openCamera((code) => openCode(code));
-  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } });
+  searchKeyHandler = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } };
+  document.addEventListener('keydown', searchKeyHandler);
 }
 
 async function setupBell() {
@@ -191,7 +200,7 @@ async function setupBell() {
     if (n.unread) { await api.post('/notifications/read'); bell.querySelector('.dot')?.remove(); }
   };
   refresh();
-  setInterval(refresh, 60000);
+  bellTimer = setInterval(refresh, 60000);
 }
 
 // ---------- Router ----------
