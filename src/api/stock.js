@@ -1,8 +1,20 @@
 // Stock (repuestos y accesorios), ventas de mostrador, proveedores y compras
 import { Router } from 'express';
-import { q, tx } from '../db.js';
+import { q, tx, fold } from '../db.js';
 import { h, bad, num, str, money } from '../util.js';
 import { perm, can } from '../auth.js';
+import { cleanBarcode, internalCode } from '../barcode.js';
+
+// Código de fábrica: único en todo el sistema (productos y equipos)
+function checkBarcode(code, productId = null) {
+  if (!code) return null;
+  const p = q.get('SELECT id,name FROM products WHERE (barcode=? OR code=?) AND id IS NOT ?', code, code, productId);
+  if (p) throw Object.assign(new Error(`Ese código ya está asignado al producto "${p.name}"`), { status: 409, expose: true });
+  const hasDevices = q.get("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='devices'");
+  const d = hasDevices && q.get('SELECT id,brand,model FROM devices WHERE barcode=? OR code=?', code, code);
+  if (d) throw Object.assign(new Error(`Ese código ya está asignado al equipo ${d.brand} ${d.model}`), { status: 409, expose: true });
+  return code;
+}
 
 export const products = Router();
 const P_FIELDS = ['kind', 'name', 'sku', 'category', 'brand', 'compatible', 'cost', 'price', 'min_stock', 'location', 'supplier_id'];
@@ -11,8 +23,19 @@ products.get('/', perm('stock.view'), h((req) => {
   if (req.query.kind) { where.push('p.kind=?'); p.push(req.query.kind); }
   if (req.query.category) { where.push('p.category=?'); p.push(req.query.category); }
   if (req.query.low) where.push('p.stock<=p.min_stock');
-  if (req.query.q) { where.push("(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'')) LIKE ?"); p.push(`%${req.query.q}%`); }
-  return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY p.name LIMIT 3000`, ...p);
+  // Cada palabra tiene que aparecer en algún lado (así "a15 modulo" encuentra "Módulo Samsung Galaxy A15")
+  const hay = "(p.name || ' ' || COALESCE(p.sku,'') || ' ' || COALESCE(p.code,'') || ' ' || COALESCE(p.barcode,'') || ' ' || COALESCE(p.compatible,'') || ' ' || COALESCE(p.brand,'') || ' ' || COALESCE(p.category,''))";
+  for (const t of fold(String(req.query.q || '').trim()).split(/\s+/).filter(Boolean).slice(0, 8)) { where.push(`fold(${hay}) LIKE ?`); p.push(`%${t}%`); }
+  // for=<modelo del equipo>: primero los repuestos compatibles con ese modelo
+  let order = 'p.name'; const op = [];
+  const fm = String(req.query.for || '').trim();
+  if (fm) {
+    const words = fm.split(/\s+/);
+    const keys = [fm, words.length > 1 && /\d/.test(words.slice(1).join(' ')) ? words.slice(1).join(' ') : null].filter(Boolean);
+    order = `(${keys.map(() => "fold(COALESCE(p.compatible,'') || ' ' || p.name) LIKE ?").join(' OR ')}) DESC, p.name`;
+    op.push(...keys.map((k) => `%${fold(k)}%`));
+  }
+  return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 3000`, ...p, ...op);
 }));
 products.get('/:id', perm('stock.view'), h((req) => {
   const pr = q.get('SELECT * FROM products WHERE id=?', req.params.id);
@@ -24,8 +47,10 @@ products.post('/', perm('stock.edit'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
   const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
+  const barcode = checkBarcode(cleanBarcode(b.barcode));
   const id = tx(() => {
-    const id = q.run(`INSERT INTO products(${P_FIELDS.join(',')},stock) VALUES(${P_FIELDS.map(() => '?').join(',')},?)`, ...vals, num(b.stock)).lastInsertRowid;
+    const id = q.run(`INSERT INTO products(${P_FIELDS.join(',')},stock,barcode) VALUES(${P_FIELDS.map(() => '?').join(',')},?,?)`, ...vals, num(b.stock), barcode).lastInsertRowid;
+    q.run('UPDATE products SET code=? WHERE id=?', internalCode('product', id), id); // código interno permanente
     if (num(b.stock)) q.run("INSERT INTO stock_movements(product_id,qty,type,note,user_id) VALUES(?,?,'inicial','Stock inicial',?)", id, num(b.stock), req.user.id);
     return id;
   });
@@ -35,6 +60,8 @@ products.put('/:id', perm('stock.edit'), h((req) => {
   const b = req.body || {};
   if (!str(b.name)) throw bad('Falta el nombre');
   const vals = P_FIELDS.map((k) => (['cost', 'price', 'min_stock'].includes(k) ? num(b[k]) : k === 'supplier_id' ? b[k] || null : k === 'kind' ? (b.kind === 'accesorio' ? 'accesorio' : 'repuesto') : str(b[k])));
+  // barcode solo se modifica si viene en el pedido (así las pantallas viejas no lo borran)
+  if ('barcode' in b) q.run('UPDATE products SET barcode=? WHERE id=?', checkBarcode(cleanBarcode(b.barcode), Number(req.params.id)), req.params.id);
   q.run(`UPDATE products SET ${P_FIELDS.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...vals, req.params.id);
   return q.get('SELECT * FROM products WHERE id=?', req.params.id);
 }));
@@ -70,10 +97,21 @@ sales.post('/', h((req) => {
     let subtotal = 0;
     const rows = items.map((i) => {
       const pr = i.product_id ? q.get('SELECT * FROM products WHERE id=?', i.product_id) : null;
+      if (i.product_id && !pr) throw bad('Producto no encontrado');
       const row = { product_id: pr?.id || null, description: str(i.description) || pr?.name || 'Producto', qty: num(i.qty), unit_price: 'unit_price' in i ? num(i.unit_price) : pr?.price || 0, unit_cost: pr?.cost || 0 };
+      if (row.unit_price < 0) throw bad(`El precio de "${row.description}" no puede ser negativo`);
       subtotal += row.qty * row.unit_price; return row;
     });
+    // Stock: se suma lo pedido de cada producto (por si aparece dos veces en la venta)
+    const need = new Map();
+    for (const r of rows) if (r.product_id) need.set(r.product_id, (need.get(r.product_id) || 0) + r.qty);
+    for (const [pid, qty] of need) {
+      const pr = q.get('SELECT name, stock FROM products WHERE id=?', pid);
+      if (num(pr.stock) < qty) throw bad(`No hay stock suficiente de "${pr.name}" (hay ${num(pr.stock)})`);
+    }
     const discount = num(b.discount);
+    if (discount < 0) throw bad('El descuento no puede ser negativo');
+    if (discount > subtotal + 0.009) throw bad(`El descuento no puede superar el subtotal (${money(subtotal)})`);
     const total = Math.max(0, subtotal - discount);
     const sid = q.run('INSERT INTO sales(customer_id,subtotal,discount,total,method,on_account,user_id,note) VALUES(?,?,?,?,?,?,?,?)',
       b.customer_id || null, subtotal, discount, total, b.on_account ? 'Cuenta corriente' : b.method || 'Efectivo', b.on_account ? 1 : 0, req.user.id, str(b.note)).lastInsertRowid;
@@ -95,9 +133,17 @@ sales.delete('/:id', perm('finance'), h((req) => {
   const s = q.get('SELECT * FROM sales WHERE id=?', req.params.id);
   if (!s) throw bad('Venta no encontrada');
   tx(() => {
-    for (const it of q.all('SELECT * FROM sale_items WHERE sale_id=?', s.id)) if (it.product_id) {
+    const items = q.all('SELECT * FROM sale_items WHERE sale_id=?', s.id);
+    for (const it of items) if (it.product_id) {
       q.run('UPDATE products SET stock=stock+? WHERE id=?', it.qty, it.product_id);
       q.run("INSERT INTO stock_movements(product_id,qty,type,ref,note,user_id) VALUES(?,?,'devolucion',?,'Venta anulada',?)", it.product_id, it.qty, `Venta #${s.id}`, req.user.id);
+    }
+    const devIds = [...new Set(items.map((it) => it.device_id).filter(Boolean))];
+    for (const did of devIds) {
+      const conv = q.get("SELECT id FROM device_reservations WHERE device_id=? AND status='convertida' ORDER BY id DESC LIMIT 1", did);
+      if (conv) q.run("UPDATE device_reservations SET status='activa', closed_at=NULL WHERE id=?", conv.id);
+      q.run(`UPDATE devices SET status=?, sold_price=NULL, sold_at=NULL, sale_id=NULL, customer_id=NULL, fee_absorbed=0, warranty_until=NULL, updated_at=datetime('now','localtime')
+        WHERE id=? AND sale_id=?`, conv ? 'reservado' : 'disponible', did, s.id);
     }
     q.run('DELETE FROM sales WHERE id=?', s.id);
   });
@@ -165,7 +211,8 @@ purchases.post('/:id/status', h((req) => {
   if (b.status === 'recibida') {
     tx(() => {
       for (const it of q.all('SELECT * FROM purchase_items WHERE purchase_id=?', pu.id)) if (it.product_id) {
-        q.run('UPDATE products SET stock=stock+?, cost=? WHERE id=?', it.qty, it.unit_cost, it.product_id);
+        if (num(it.unit_cost) > 0) q.run('UPDATE products SET stock=stock+?, cost=? WHERE id=?', it.qty, it.unit_cost, it.product_id);
+        else q.run('UPDATE products SET stock=stock+? WHERE id=?', it.qty, it.product_id);
         q.run("INSERT INTO stock_movements(product_id,qty,type,ref,user_id) VALUES(?,?,'compra',?,?)", it.product_id, it.qty, `Compra #${pu.id}`, req.user.id);
       }
       q.run("UPDATE purchases SET status='recibida', received_at=datetime('now','localtime'), paid=? WHERE id=?", b.pay ? 1 : 0, pu.id);

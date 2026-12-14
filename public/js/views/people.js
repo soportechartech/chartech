@@ -1,4 +1,5 @@
 import { state, can, api, $, $$, esc, icon, money, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, openWhatsApp, waUrl, initials, customerPicker } from '../lib.js';
+import { attachDeviceSearch } from '../device-picker.js';
 
 export function customerForm(c = {}, after) {
   modal({ title: c.id ? 'Editar cliente' : 'Nuevo cliente', body: `<form class="fg c2" id="cf">
@@ -54,7 +55,7 @@ export async function customer(el, [id]) {
   </div></div>`;
   $$('tr[data-o]').forEach((tr) => tr.onclick = () => { location.hash = `#/ordenes/${tr.dataset.o}`; });
   $('#ed').onclick = () => customerForm(c, () => customer(el, [id]));
-  if ($('#rm')) $('#rm').onclick = async () => { if (await confirmBox('¿Eliminar este cliente?', { ok: 'Eliminar', danger: true })) { await api.del(`/customers/${c.id}`).catch(fail); location.hash = '#/clientes'; } };
+  if ($('#rm')) $('#rm').onclick = async () => { if (await confirmBox('¿Eliminar este cliente?', { ok: 'Eliminar', danger: true })) { try { await api.del(`/customers/${c.id}`); location.hash = '#/clientes'; } catch (e) { fail(e); } } };
   if ($('#ac-p')) $('#ac-p').onclick = () => accountModal(c, 'pago', () => customer(el, [id]));
   if ($('#ac-c')) $('#ac-c').onclick = () => accountModal(c, 'cargo', () => customer(el, [id]));
 }
@@ -93,7 +94,7 @@ export async function agenda(el, _, query) {
     const t = todayISO();
     $('#wk').innerHTML = `<div class="muted mb">Semana del ${fdate(start)} al ${fdate(end)}</div><div class="week">${[0, 1, 2, 3, 4, 5, 6].map((i) => { const d = addDays(start, i); const dd = new Date(d + 'T12:00:00');
       return `<div class="day ${d === t ? 'today' : ''}"><div class="day-h"><b>${dd.toLocaleDateString('es-AR', { weekday: 'long' })}</b><span>${dd.getDate()}</span></div><div class="day-b">
-      ${list.filter((a) => a.date === d).map((a) => `<div class="appt ${a.status}" data-a="${a.id}"><b>${esc(a.time || '--:--')} · ${esc(a.display_name)}</b>${esc(a.device || '')}${a.reason ? ` — ${esc(a.reason)}` : ''}</div>`).join('')}
+      ${list.filter((a) => a.date === d).map((a) => `<div class="appt ${esc(a.status)}" data-a="${a.id}"><b>${esc(a.time || '--:--')} · ${esc(a.display_name)}</b>${esc(a.device || '')}${a.reason ? ` — ${esc(a.reason)}` : ''}</div>`).join('')}
       <div class="add-day" data-d="${d}">+ turno</div></div></div>`; }).join('')}</div>`;
     $$('[data-a]').forEach((x) => x.onclick = () => form(list.find((a) => String(a.id) === x.dataset.a)));
     $$('[data-d]').forEach((x) => x.onclick = () => form({ date: x.dataset.d }));
@@ -103,7 +104,7 @@ export async function agenda(el, _, query) {
     const m = modal({ title: a.id ? 'Turno' : 'Nuevo turno', size: 'wide', body: `<form class="fg c2" id="apf">
       <div class="spanall"><div class="section-t">Cliente</div><div id="apc"></div></div>
       <label class="f">Fecha<input type="date" name="date" value="${esc(a.date || todayISO())}" required></label><label class="f">Hora<input type="time" name="time" value="${esc(a.time || '')}"></label>
-      <label class="f">Equipo<input name="device" value="${esc(a.device || '')}" placeholder="Ej: Samsung A32"></label><label class="f">Duración (min)<input name="duration" data-num value="${a.duration || 30}"></label>
+      <label class="f">Equipo<input name="device" value="${esc(a.device || '')}" placeholder="Escribí el modelo: A15, G24, Note 13…"></label><label class="f">Duración (min)<input name="duration" data-num value="${a.duration || 30}"></label>
       <label class="f spanall">Motivo<input name="reason" value="${esc(a.reason || '')}" placeholder="Ej: cambio de módulo"></label>
       ${a.id ? `<label class="f">Estado<select name="status">${opts(Object.entries(A_ST), a.status)}</select></label>` : ''}</form>`,
     actions: [
@@ -121,12 +122,13 @@ export async function agenda(el, _, query) {
       } }] });
     const drawC = () => {
       const box = $('#apc', m.el);
-      if (!cust) { customerPicker(box, (c) => { cust = c; drawC(); }); return; }
+      if (!cust) { customerPicker(box, (c) => { cust = c; drawC(); }, { inlineNew: true }); return; }
       if (cust._new) box.innerHTML = `<div class="fg c2"><label class="f">Nombre<input id="apn" value="${esc(cust.name)}"></label><label class="f">Teléfono<input id="app" value="${esc(cust.phone || '')}"></label></div>`;
       else { box.innerHTML = `<div class="row"><b class="grow">${esc(cust.name)}</b><span class="muted">${esc(cust.phone || '')}</span><button type="button" class="btn sm" id="apx">Cambiar</button></div>`; $('#apx', m.el).onclick = () => { cust = null; drawC(); }; }
     };
     if (a.id && !a.customer_id) cust = { _new: true, name: a.name, phone: a.phone };
     drawC();
+    attachDeviceSearch($('[name=device]', m.el));
   };
   $('#pw').onclick = () => { start = addDays(start, -7); load(); };
   $('#nw').onclick = () => { start = addDays(start, 7); load(); };

@@ -1,5 +1,6 @@
-import { aiTopButton, bindAiTop, closeAssistant } from './ai.js';
-import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading } from './lib.js';
+import { aiTopButton, bindAiTop, resetAssistant } from './ai.js';
+import { openCamera, openCode } from './scan.js';
+import { state, can, api, $, $$, esc, icon, toast, fail, modal, initials, debounce, qs, statusBadge, device, ago, formData, loading, dropdownGuard, lastActivity, markActivity } from './lib.js';
 
 const ROUTES = [
   [/^\/$/, 'finance', 'dashboard'],
@@ -18,6 +19,9 @@ const ROUTES = [
   [/^\/ventas$/, 'stock', 'sales', 'sales'],
   [/^\/compras$/, 'stock', 'purchases', 'purchases'],
   [/^\/compras\/(\d+|nueva)$/, 'stock', 'purchase', 'purchases'],
+  [/^\/equipos$/, 'devices', 'list', 'devices.view'],
+  [/^\/equipos\/(\d+)$/, 'devices', 'detail', 'devices.view'],
+  [/^\/vendedores$/, 'devices', 'sellers', 'devices.edit'],
   [/^\/caja$/, 'finance', 'cash', 'cash'],
   [/^\/garantias$/, 'finance', 'warranties', 'warranties'],
   [/^\/reportes$/, 'finance', 'reports', 'finance'],
@@ -25,11 +29,18 @@ const ROUTES = [
 ];
 const NAV = [
   ['Principal', [['#/', 'home', 'Inicio'], ['#/ordenes', 'wrench', 'Órdenes', 'orders'], ['#/tablero', 'board', 'Tablero', 'orders'], ['#/agenda', 'calendar', 'Agenda de turnos', 'agenda'], ['#/clientes', 'users', 'Clientes', 'customers']]],
-  ['Precios y ventas', [['#/cotizador', 'calc', 'Cotizador rápido', 'prices.view'], ['#/precios', 'tag', 'Lista de precios', 'prices.view'], ['#/ventas', 'cart', 'Venta mostrador', 'sales']]],
+  ['Precios y ventas', [['#/cotizador', 'calc', 'Cotizador rápido', 'prices.view'], ['#/precios', 'tag', 'Lista de precios', 'prices.view'], ['#/ventas', 'cart', 'Venta mostrador', 'sales'], ['#/equipos', 'phone2', 'Equipos en venta', 'devices.view'], ['#/vendedores', 'users', 'Vendedores de usados', 'devices.edit']]],
   ['Stock', [['#/repuestos', 'box', 'Repuestos', 'stock.view'], ['#/accesorios', 'phone', 'Accesorios', 'stock.view'], ['#/compras', 'truck', 'Proveedores y compras', 'purchases']]],
   ['Finanzas', [['#/caja', 'wallet', 'Caja', 'cash'], ['#/cuentas', 'book', 'Cuentas corrientes', 'accounts'], ['#/garantias', 'shield', 'Garantías', 'warranties'], ['#/reportes', 'chart', 'Reportes', 'finance']]],
   ['Sistema', [['#/config', 'settings', 'Configuración', 'settings']]],
 ];
+
+let bellTimer = null;
+let searchKeyHandler = null;
+function cleanupShell() {
+  if (bellTimer) { clearInterval(bellTimer); bellTimer = null; }
+  if (searchKeyHandler) { document.removeEventListener('keydown', searchKeyHandler); searchKeyHandler = null; }
+}
 
 function setTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('ct_theme', t); $$('[data-theme-ic]').forEach((b) => (b.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'))); }
 export const toggleTheme = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
@@ -38,6 +49,28 @@ async function loadMe() {
   const me = await api.get('/auth/me');
   Object.assign(state, me);
 }
+
+// ---------- Cierre de sesión por inactividad ----------
+// El servidor cierra la sesión tras SESSION_IDLE_MINUTES sin uso (3 h por defecto). La pantalla también
+// lo controla para no quedar abierta mostrando datos en una PC o celular que nadie está usando.
+let loginNotice = '';
+function endSession(msg) {
+  if (!state.user) return;
+  state.user = null; loginNotice = msg || '';
+  cleanupShell(); resetAssistant();
+  $$('.modal-bg, .pop').forEach((m) => m.remove());
+  if (location.hash !== '#/login') location.hash = '#/login'; else renderLogin();
+}
+addEventListener('ct:session-ended', (e) => endSession(e.detail));
+function checkIdle() {
+  const mins = Number(state.session_idle_minutes) || 0;
+  if (!state.user || !mins || Date.now() - lastActivity() < mins * 60000) return;
+  api.post('/auth/logout').catch(() => {});
+  endSession(`Se cerró la sesión por inactividad (${mins >= 60 && mins % 60 === 0 ? `${mins / 60} h` : `${mins} min`} sin uso). Volvé a ingresar.`);
+}
+setInterval(checkIdle, 30000);
+addEventListener('visibilitychange', () => { if (!document.hidden) checkIdle(); });
+addEventListener('pageshow', checkIdle);
 
 // ---------- Login / primer inicio ----------
 async function renderLogin() {
@@ -51,7 +84,7 @@ async function renderLogin() {
       <div class="row" style="justify-content:space-between;margin-bottom:28px"><img src="/img/logo-violeta.png" style="height:44px" class="logo-light"><button class="btn ghost icon" data-theme-ic></button></div>
       <h1>${st.setup ? 'Configuración inicial' : 'Ingresar'}</h1>
       <p>${st.setup ? 'Creá la cuenta de administrador para empezar a usar el sistema.' : 'Ingresá con tu usuario y contraseña.'}</p>
-      <div id="lerr"></div>
+      <div id="lerr">${loginNotice ? `<div class="notice">${icon('alert')}<div>${esc(loginNotice)}</div></div>` : ''}</div>
       <form class="fg" id="lform">
         ${st.setup ? '<label class="f">Tu nombre<input name="name" required placeholder="Ej: Carlos"></label>' : ''}
         <label class="f">Usuario<input name="username" required autocomplete="username" placeholder="usuario"></label>
@@ -64,6 +97,7 @@ async function renderLogin() {
     const b = e.target.querySelector('button'); b.disabled = true;
     try {
       await api.post(st.setup ? '/auth/setup' : '/auth/login', formData(e.target));
+      loginNotice = ''; markActivity(true);
       await loadMe(); location.hash = '#/'; renderShell(); route();
     } catch (err) { $('#lerr').innerHTML = `<div class="err-box">${esc(err.message)}</div>`; } finally { b.disabled = false; }
   };
@@ -71,6 +105,7 @@ async function renderLogin() {
 
 // ---------- Estructura principal ----------
 function renderShell() {
+  cleanupShell();
   const u = state.user;
   $('#root').innerHTML = `<div class="app">
   <aside class="sidebar" id="sb">
@@ -85,6 +120,7 @@ function renderShell() {
       <div class="search rel" id="gsearch">${icon('search')}<input placeholder="Buscar orden, cliente, IMEI, repuesto…" autocomplete="off"><span class="kbd">Ctrl K</span><div class="dropdown" hidden></div></div>
       <div class="top-actions">
         ${can('orders') ? `<a class="btn primary" href="#/ordenes/nueva">${icon('plus')}<span class="hide-m">Nueva orden</span></a>` : ''}
+        <button class="btn ghost icon" id="scanb" title="Escanear código de barras (también podés usar el lector USB en cualquier pantalla)">${icon('barcode')}</button>
         ${aiTopButton()}
         <button class="btn ghost icon" data-theme-ic title="Modo claro / oscuro"></button>
         <div class="rel"><button class="btn ghost icon bell" id="bell" title="Notificaciones">${icon('bell')}</button></div>
@@ -104,7 +140,7 @@ function userMenu() {
   modal({ title: 'Mi cuenta', body: `<div class="row" style="margin-bottom:18px"><div class="avatar" style="width:46px;height:46px">${esc(initials(state.user.name))}</div><div><b>${esc(state.user.name)}</b><div class="muted small">@${esc(state.user.username)} · ${esc(state.user.role_name)}</div></div></div>
     <div class="section-t">Cambiar contraseña</div><form class="fg" id="pw"><label class="f">Contraseña actual<input type="password" name="current"></label><label class="f">Nueva contraseña<input type="password" name="password" minlength="6"></label></form>`,
   actions: [
-    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout'); state.user = null; closeAssistant(); sessionStorage.removeItem('ct_ai_chat_v1'); location.hash = '#/login'; renderLogin(); } },
+    { label: `${icon('logout')} Cerrar sesión`, cls: 'danger', onClick: async () => { await api.post('/auth/logout').catch(() => {}); endSession(); } },
     { label: 'Guardar contraseña', cls: 'primary', onClick: async (el) => { const d = formData($('#pw', el)); if (!d.password) return toast('Escribí la nueva contraseña', 'err') || false; await api.post('/auth/password', d); toast('Contraseña actualizada'); } },
   ] });
 }
@@ -112,34 +148,41 @@ function userMenu() {
 function setupSearch() {
   const box = $('#gsearch'), input = $('input', box), dd = $('.dropdown', box);
   let sel = -1;
-  const run = debounce(async () => {
+  const g = dropdownGuard(input, dd);
+  const run = () => g.later(async (v) => {
     const t = input.value.trim();
-    if (t.length < 2) { dd.hidden = true; return; }
+    if (t.length < 2) { g.close(); return; }
     const r = await api.get('/search' + qs({ q: t })).catch(() => null);
-    if (!r) return;
+    if (!r || !g.ok(v)) return;
     const sec = [];
     if (r.orders.length) sec.push(`<div class="sec">Órdenes</div>${r.orders.map((o) => `<a href="#/ordenes/${o.id}">${icon('wrench')}<div style="flex:1;min-width:0"><b>${esc(o.code)}</b> · ${esc(device(o))}<div class="small muted">${esc(o.customer_name)} · ${esc(o.imei || '')}</div></div>${statusBadge(o)}</a>`).join('')}`);
     if (r.customers.length) sec.push(`<div class="sec">Clientes</div>${r.customers.map((c) => `<a href="#/clientes/${c.id}">${icon('user')}<div><b>${esc(c.name)}</b><div class="small muted">${esc(c.phone || '')}</div></div></a>`).join('')}`);
+    if (r.devices?.length) sec.push(`<div class="sec">Equipos en venta</div>${r.devices.map((d) => `<a href="#/equipos/${d.id}">${icon('phone2')}<div style="flex:1"><b>${esc(d.brand)} ${esc(d.model)}</b> ${esc(d.storage || '')}<div class="small muted">${esc(d.code)} · ${esc(d.status)}</div></div></a>`).join('')}`);
     if (r.products.length) sec.push(`<div class="sec">Stock</div>${r.products.map((p) => `<a href="#/${p.kind === 'accesorio' ? 'accesorios' : 'repuestos'}?q=${encodeURIComponent(p.name)}">${icon('box')}<div style="flex:1"><b>${esc(p.name)}</b><div class="small muted">Stock: ${p.stock}</div></div></a>`).join('')}`);
     dd.innerHTML = sec.join('') || '<div class="empty">Sin resultados</div>';
     dd.hidden = false; sel = -1;
   }, 200);
   input.addEventListener('input', run);
   input.addEventListener('focus', () => { if (dd.innerHTML && input.value.trim().length > 1) dd.hidden = false; });
-  input.addEventListener('blur', () => setTimeout(() => { dd.hidden = true; }, 200));
+  dd.addEventListener('click', (e) => { if (e.target.closest('a')) { g.close(); input.blur(); } });
   input.addEventListener('keydown', (e) => {
     const links = $$('a', dd);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, Math.min(links.length - 1, sel + (e.key === 'ArrowDown' ? 1 : -1))); links.forEach((l, i) => l.classList.toggle('sel', i === sel)); }
-    if (e.key === 'Enter' && links.length) { (links[sel] || links[0]).click(); dd.hidden = true; input.blur(); }
+    if (e.key === 'Enter' && links.length) { (links[sel] || links[0]).click(); g.close(); input.blur(); }
   });
   dd.addEventListener('click', () => { dd.hidden = true; input.value = ''; });
-  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } });
+  // Lector USB en el buscador: abre directamente lo escaneado
+  input.addEventListener('scan', (e) => { dd.hidden = true; input.value = ''; input.blur(); openCode(e.detail.code); });
+  $('#scanb').onclick = () => openCamera((code) => openCode(code));
+  searchKeyHandler = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); } };
+  document.addEventListener('keydown', searchKeyHandler);
 }
 
 async function setupBell() {
   const bell = $('#bell');
   const refresh = async () => {
-    const n = await api.get('/notifications').catch(() => null);
+    // Si nadie tocó la pantalla en el último minuto, esta consulta automática no mantiene viva la sesión
+    const n = await api('/notifications', { background: Date.now() - lastActivity() > 70000 }).catch(() => null);
     if (!n) return;
     bell.querySelector('.dot')?.remove();
     if (n.unread) bell.insertAdjacentHTML('beforeend', `<span class="dot">${n.unread}</span>`);
@@ -157,7 +200,7 @@ async function setupBell() {
     if (n.unread) { await api.post('/notifications/read'); bell.querySelector('.dot')?.remove(); }
   };
   refresh();
-  setInterval(refresh, 60000);
+  bellTimer = setInterval(refresh, 60000);
 }
 
 // ---------- Router ----------
@@ -189,6 +232,6 @@ export const reload = () => route();
 
 window.addEventListener('hashchange', route);
 (async () => {
-  try { await loadMe(); renderShell(); } catch { state.user = null; }
+  try { await loadMe(); renderShell(); } catch (e) { state.user = null; if (/inactividad/i.test(e.message)) loginNotice = e.message; }
   route();
 })();

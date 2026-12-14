@@ -56,8 +56,8 @@ export async function cash(el, _, query) {
       <div class="card stat"><div class="ic danger">${icon('down')}</div><div><div class="l">Egresos</div><div class="v">${money(c.egresos)}</div></div></div>
       <div class="card stat"><div class="ic">${icon('wallet')}</div><div><div class="l">Neto</div><div class="v ${c.neto >= 0 ? 'ok-t' : 'danger-t'}">${money(c.neto)}</div></div></div></div>
     <div class="split"><div class="card">${c.rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Fecha</th><th>Detalle</th><th>Categoría</th><th>Medio</th><th class="r">Monto</th><th></th></tr></thead><tbody>
-      ${c.rows.map((m) => `<tr><td class="small">${from === to ? m.created_at.slice(11, 16) : fdatetime(m.created_at)}</td><td>${esc(m.description || '')}${m.order_code ? ` <a href="#/ordenes/${m.order_id}" class="small">${esc(m.order_code)}</a>` : ''}<div class="small muted">${esc(m.user_name || '')}</div></td><td>${esc(m.category || '')}${m.expense_kind ? ` <span class="small muted">(${m.expense_kind})</span>` : ''}</td><td>${esc(m.method || '')}</td>
-      <td class="r num bold ${m.type === 'ingreso' ? 'ok-t' : 'danger-t'}">${m.type === 'ingreso' ? '+' : '−'} ${money(m.amount)}</td><td>${fin && !m.sale_id ? `<button class="btn sm ghost icon" data-d="${m.id}">${icon('trash', 14)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('Sin movimientos en el período', 'wallet')}</div>
+      ${c.rows.map((m) => `<tr><td class="small">${from === to ? m.created_at.slice(11, 16) : fdatetime(m.created_at)}</td><td>${esc(m.description || '')}${m.order_code ? ` <a href="#/ordenes/${m.order_id}" class="small">${esc(m.order_code)}</a>` : ''}<div class="small muted">${esc(m.user_name || '')}</div></td><td>${esc(m.category || '')}${m.expense_kind ? ` <span class="small muted">(${esc(m.expense_kind)})</span>` : ''}</td><td>${esc(m.method || '')}</td>
+      <td class="r num bold ${m.type === 'ingreso' ? 'ok-t' : 'danger-t'}">${m.type === 'ingreso' ? '+' : '−'} ${money(m.amount)}</td><td>${fin && !m.sale_id && !m.purchase_id && !m.device_id && m.category !== 'Cobro cuenta corriente' ? `<button class="btn sm ghost icon" data-d="${m.id}">${icon('trash', 14)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('Sin movimientos en el período', 'wallet')}</div>
       <div class="card"><div class="card-h"><h3>Por medio de pago</h3></div><div class="list">${Object.entries(c.byMethod).map(([k, v]) => `<div class="li"><div class="grow"><div class="t1">${esc(k)}</div><div class="t2">+${money(v.ingresos)} · −${money(v.egresos)}</div></div><b class="num">${money(v.ingresos - v.egresos)}</b></div>`).join('') || empty('—')}</div></div></div>`;
     $$('[data-d]').forEach((b) => b.onclick = async () => { if (await confirmBox('¿Borrar este movimiento de caja?', { ok: 'Borrar', danger: true })) { await api.del(`/cash/${b.dataset.d}`).catch(fail); load(); } });
   };
@@ -133,8 +133,15 @@ export async function reports(el, _, query) {
   $('#f1').onchange = (e) => { from = e.target.value; load(); }; $('#f2').onchange = (e) => { to = e.target.value; load(); };
   $('#csv').onclick = async () => {
     const c = await api.get('/cash' + qs({ from, to }));
-    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const csv = ['Fecha;Tipo;Categoría;Medio;Detalle;Orden;Monto;Usuario', ...c.rows.map((m) => [m.created_at, m.type, m.category, m.method, m.description, m.order_code, String(m.type === 'ingreso' ? m.amount : -m.amount).replace('.', ','), m.user_name].map(cell).join(';'))].join('\r\n');
+    const safe = (v) => {
+      const s = String(v ?? '');
+      return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    };
+    const cell = (v, raw = false) => `"${(raw ? String(v ?? '') : safe(v)).replace(/"/g, '""')}"`;
+    const csv = ['Fecha;Tipo;Categoría;Medio;Detalle;Orden;Monto;Usuario', ...c.rows.map((m) => [
+      cell(m.created_at), cell(m.type), cell(m.category), cell(m.method), cell(m.description), cell(m.order_code),
+      cell(String(m.type === 'ingreso' ? m.amount : -m.amount).replace('.', ','), true), cell(m.user_name),
+    ].join(';'))].join('\r\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })); a.download = `caja_${from}_${to}.csv`; a.click();
   };
   await load();

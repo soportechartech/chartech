@@ -23,7 +23,9 @@ function phoneSvg(side, marks) {
     : '<rect x="4" y="2" width="92" height="196" rx="14" fill="var(--surface)" stroke="var(--text-2)" stroke-width="2"/><rect x="12" y="12" width="34" height="42" rx="9" fill="var(--surface-2)" stroke="var(--faint)"/><circle cx="23" cy="24" r="6" fill="none" stroke="var(--text-2)"/><circle cx="35" cy="24" r="6" fill="none" stroke="var(--text-2)"/><circle cx="23" cy="41" r="6" fill="none" stroke="var(--text-2)"/>';
   const ms = marks.map((m, i) => ({ ...m, n: i + 1 })).filter((m) => m.side === side).map((m) => {
     const c = (MARK_TYPES[m.type] || MARK_TYPES.otro)[1];
-    return `<circle cx="${m.x}" cy="${m.y * 2}" r="6" fill="${c}" stroke="#fff" stroke-width="1.5"/><text x="${m.x}" y="${m.y * 2 + 2.6}" font-size="7" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">${m.n}</text>`;
+    const x = Math.min(100, Math.max(0, Number(m.x) || 0));
+    const y = Math.min(100, Math.max(0, Number(m.y) || 0));
+    return `<circle cx="${x}" cy="${y * 2}" r="6" fill="${c}" stroke="#fff" stroke-width="1.5"/><text x="${x}" y="${y * 2 + 2.6}" font-size="7" text-anchor="middle" fill="#fff" font-family="Arial" font-weight="700">${m.n}</text>`;
   }).join('');
   return `<svg class="phone" data-side="${side}" viewBox="0 0 100 200" width="110">${body}${ms}</svg>`;
 }
@@ -79,12 +81,16 @@ export async function pricePicker(el, modelId, { selected = [], onToggle } = {})
 }
 
 // Selector de producto del stock (modal interno)
-export function productSearch(el, { kind, onPick }) {
+export function productSearch(el, { kind, onPick, forModel = '' }) {
   el.innerHTML = `<div class="search" style="max-width:none">${icon('search')}<input placeholder="Buscar en stock…"></div><div class="list mt-s" style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:10px"></div>`;
   const input = $('input', el), out = $('.list', el);
+  const fm = String(forModel || '').trim().toLowerCase(); const fw = fm.split(/\s+/);
+  const keys = fm ? [fm, fw.length > 1 && /\d/.test(fw.slice(1).join(' ')) ? fw.slice(1).join(' ') : null].filter(Boolean) : [];
+  const fits = (p) => keys.some((k) => `${p.compatible || ''} ${p.name}`.toLowerCase().includes(k));
+  if (fm) input.placeholder = `Buscar en stock (primero lo compatible con ${forModel})…`;
   const run = debounce(async () => {
-    const list = await api.get('/products' + qs({ kind, q: input.value.trim() })).catch(() => []);
-    out.innerHTML = list.slice(0, 60).map((p) => `<div class="li click" data-id="${p.id}"><div class="grow"><div class="t1">${esc(p.name)}</div><div class="t2">${esc([p.category, p.compatible].filter(Boolean).join(' · '))}</div></div><span class="badge ${p.stock <= 0 ? 'danger' : p.stock <= p.min_stock ? 'warn' : 'ok'}">Stock ${p.stock}</span><b class="num">${money(p.price)}</b></div>`).join('') || '<div class="empty">Sin productos</div>';
+    const list = await api.get('/products' + qs({ kind, q: input.value.trim(), for: forModel })).catch(() => []);
+    out.innerHTML = list.slice(0, 60).map((p) => `<div class="li click" data-id="${p.id}"><div class="grow"><div class="t1">${esc(p.name)}${fits(p) ? ' <span class="badge ok">Compatible</span>' : ''}</div><div class="t2">${esc([p.category, p.compatible].filter(Boolean).join(' · '))}</div></div><span class="badge ${p.stock <= 0 ? 'danger' : p.stock <= p.min_stock ? 'warn' : 'ok'}">Stock ${p.stock}</span><b class="num">${money(p.price)}</b></div>`).join('') || '<div class="empty">Sin productos</div>';
     $$('.li', out).forEach((li) => li.onclick = () => onPick(list.find((p) => String(p.id) === li.dataset.id)));
   }, 200);
   input.oninput = run; run();

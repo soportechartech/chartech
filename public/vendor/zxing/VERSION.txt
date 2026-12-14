@@ -1,0 +1,1 @@
+@zxing/library 0.21.3 (MIT) - https://github.com/zxing-js/library - usado solo como alternativa cuando el navegador no tiene BarcodeDetector

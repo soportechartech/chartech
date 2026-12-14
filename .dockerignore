@@ -3,3 +3,5 @@ data
 config.env
 *.bat
 windows
+.git
+test

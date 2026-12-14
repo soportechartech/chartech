@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runMigrations, syncDeviceCatalog } from './migrations.js';
+import * as deviceCatalog from './data/catalogo-equipos.js';
 
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = path.resolve(APP_DIR, process.env.DATA_DIR || 'data');
@@ -11,6 +13,9 @@ for (const d of [DATA_DIR, UPLOADS_DIR, BACKUP_DIR]) fs.mkdirSync(d, { recursive
 
 export const DB_FILE = path.join(DATA_DIR, 'chartech.db');
 export const db = new DatabaseSync(DB_FILE);
+// fold(texto): minúsculas y sin acentos, para buscar "modulo" y encontrar "Módulo"
+export const fold = (v) => (v == null ? '' : String(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
+db.function('fold', { deterministic: true }, fold);
 db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
 
 const norm = (v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v);
@@ -23,17 +28,17 @@ export const q = {
 let depth = 0;
 export function tx(fn) {
   if (depth > 0) return fn();
-  depth++;
   db.exec('BEGIN');
+  depth++;
   try { const r = fn(); db.exec('COMMIT'); return r; }
-  catch (e) { db.exec('ROLLBACK'); throw e; }
+  catch (e) { try { db.exec('ROLLBACK'); } catch { /* ya cerrada */ } throw e; }
   finally { depth--; }
 }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT UNIQUE NOT NULL COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'tecnico', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now','localtime')));
-CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at TEXT NOT NULL, last_seen TEXT);
 CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, email TEXT, dni TEXT, address TEXT, notes TEXT, created_at TEXT DEFAULT (datetime('now','localtime')));
 CREATE TABLE IF NOT EXISTS statuses(id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#71717A', sort INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'open', template TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS models(id INTEGER PRIMARY KEY, brand TEXT NOT NULL, model TEXT NOT NULL, UNIQUE(brand, model));
@@ -75,6 +80,11 @@ export const DEFAULT_SETTINGS = {
   public_url: '',
   wa_country: '549',
   default_warranty_days: 30,
+  labor_pct: 100, shipping_cost: 0, price_round_step: 5000, // cálculo de precios de reparaciones
+  // Equipos en venta
+  device_warranty_new: 180, device_warranty_used: 90, device_stale_days: 60, reservation_days: 7,
+  payment_fees: {}, // { 'Tarjeta de crédito': 10 } → % de comisión por medio de pago (lo paga el cliente como recargo, salvo promo)
+  device_terms: 'La garantía cubre fallas de funcionamiento no provocadas por el uso. No cubre golpes, humedad, pantallas rotas ni intervenciones de terceros. Presentar este comprobante.',
   budget_validity_days: 7,
   order_terms: [
     'El presupuesto tiene una validez de {validez} días.',
@@ -83,10 +93,15 @@ export const DEFAULT_SETTINGS = {
     'Los equipos no retirados dentro de los 90 días de avisada su finalización podrán considerarse abandonados.',
     'El cliente declara ser el propietario legítimo del equipo.',
   ].join('\n'),
-  checklist_items: ['Enciende', 'Pantalla / táctil', 'Cámara trasera', 'Cámara frontal', 'Face ID / Huella', 'Carga', 'Parlante / audio', 'Micrófono', 'Señal / SIM', 'WiFi / Bluetooth', 'Botones', 'Vibración'],
+  checklist_items: ['Enciende', 'Pantalla / táctil', 'Cámara trasera', 'Cámara frontal', 'Huella / desbloqueo facial', 'Carga', 'Parlante / audio', 'Micrófono', 'Señal / SIM', 'WiFi / Bluetooth', 'Botones', 'Vibración'],
+  // Checklist de ingreso según el tipo de equipo (el de celular es checklist_items)
+  checklist_items_tablet: ['Enciende', 'Pantalla / táctil', 'Cámaras', 'Carga', 'Parlantes / audio', 'Micrófono', 'WiFi / Bluetooth', 'Botones', 'Señal / SIM (si tiene)'],
+  checklist_items_notebook: ['Enciende', 'Pantalla / imagen', 'Teclado', 'Touchpad', 'Carga / cargador', 'Batería', 'WiFi', 'Puertos USB', 'Audio / parlantes', 'Cámara web', 'Bisagras', 'Disco / arranca el sistema'],
+  checklist_items_pc: ['Enciende', 'Da video', 'Arranca el sistema', 'Puertos USB', 'Audio', 'Red / WiFi', 'Coolers', 'Lectora (si tiene)'],
+  checklist_items_otro: ['Enciende', 'Carga', 'Botones', 'Estado general'],
   payment_methods: ['Efectivo', 'Transferencia', 'Mercado Pago', 'Tarjeta de débito', 'Tarjeta de crédito'],
-  income_categories: ['Reparaciones', 'Venta de accesorios', 'Cobro cuenta corriente', 'Otros ingresos'],
-  expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Otros gastos'],
+  income_categories: ['Reparaciones', 'Venta de accesorios', 'Cobro cuenta corriente', 'Venta de equipos', 'Señas de equipos', 'Otros ingresos'],
+  expense_categories: ['Compra de repuestos', 'Compra de accesorios', 'Alquiler', 'Servicios (luz, internet)', 'Sueldos', 'Impuestos', 'Publicidad', 'Herramientas e insumos', 'Compra de equipos', 'Comisiones de medios de pago', 'Devolución de señas', 'Otros gastos'],
   part_categories: ['Módulos / Pantallas', 'Baterías', 'Pines de carga', 'Cámaras', 'Tapas', 'Flex', 'Otros'],
   accessory_categories: ['Fundas', 'Vidrios templados', 'Cargadores', 'Cables', 'Auriculares', 'Soportes', 'Otros'],
   variants: ['Original', 'OLED', 'Incell', 'Genérico'],
@@ -119,11 +134,11 @@ const DEFAULT_SERVICES = [
 const DEFAULT_MODELS = {
   Samsung: ['Galaxy A05', 'Galaxy A06', 'Galaxy A15', 'Galaxy A16', 'Galaxy A25', 'Galaxy A35', 'Galaxy A55', 'Galaxy S23', 'Galaxy S24'],
   Motorola: ['Moto E14', 'Moto G05', 'Moto G24', 'Moto G34', 'Moto G54', 'Moto G85', 'Edge 50'],
-  Apple: ['iPhone 11', 'iPhone 12', 'iPhone 13', 'iPhone 14', 'iPhone 15', 'iPhone 16'],
   Xiaomi: ['Redmi 13C', 'Redmi 14C', 'Redmi Note 13', 'Redmi Note 14', 'Poco X6'],
 };
 
 export function migrate() {
+  const hadData = (() => { try { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").get() && db.prepare('SELECT COUNT(*) n FROM users').get().n > 0; } catch { return false; } })();
   db.exec(SCHEMA);
   const ins = db.prepare('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, JSON.stringify(v));
@@ -137,5 +152,9 @@ export function migrate() {
     for (const [b, list] of Object.entries(DEFAULT_MODELS)) for (const m of list) q.run('INSERT OR IGNORE INTO models(brand,model) VALUES(?,?)', b, m);
   }
   q.run("DELETE FROM sessions WHERE expires_at < datetime('now','localtime')");
+  // Migraciones versionadas (1.2+): cambios aditivos con copia de seguridad previa
+  const result = runMigrations(db, { backupDir: BACKUP_DIR, hadData });
+  syncDeviceCatalog(db, deviceCatalog);
+  return result;
 }
-migrate();
+export const migration = migrate();

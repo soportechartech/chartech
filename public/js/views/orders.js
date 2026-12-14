@@ -1,5 +1,6 @@
 import { aiOn, aiDiagnose, openAssistant, rewriteBar } from '../ai.js';
 import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, debounce, openWhatsApp, copyText, resizeImage, lightbox, customerPicker } from '../lib.js';
+import { attachDevicePicker, quickChips, deviceQuick, checklistFor, DEVICE_TYPES, typeLabel } from '../device-picker.js';
 import { checklistWidget, diagramWidget, patternWidget, pricePicker, productSearch, MARK_TYPES } from './widgets.js';
 
 const PRIO = { baja: ['Baja', '#71717A'], normal: ['Normal', '#2563EB'], alta: ['Alta', '#D97706'], urgente: ['Urgente', '#DC2626'] };
@@ -67,7 +68,7 @@ export function deliverModal(o, after) {
       after?.();
     } catch (e) { w?.close(); throw e; }
   } }],
-  onMount: (el) => { getQc = checklistWidget($('#qc', el), o.checklist_out || {}); } });
+  onMount: (el) => { getQc = checklistWidget($('#qc', el), o.checklist_out || {}, { items: checklistFor(o.device_type) }); } });
 }
 
 // ---------- Listado ----------
@@ -142,17 +143,18 @@ export async function board(el) {
 
 // ---------- Nueva orden ----------
 export async function create(el, _, query) {
-  const f = { items: [], checklist_in: {}, damages: [], unlock_type: '', unlock_code: '', priority: 'normal', due_date: '', technician_id: state.user.role === 'tecnico' ? state.user.id : '' };
+  const f = { device_type: 'celular', items: [], checklist_in: {}, damages: [], unlock_type: '', unlock_code: '', priority: 'normal', due_date: '', technician_id: state.user.role === 'tecnico' ? state.user.id : '' };
   let customer = null; let warrantyOf = null; let appointmentId = null;
   const [brands, models] = await Promise.all([api.get('/catalog/brands').catch(() => []), can('prices.view') ? api.get('/catalog/models').catch(() => []) : []]);
   if (query.customer_id) customer = await api.get(`/customers/${query.customer_id}`).catch(() => null);
   if (query.warranty_of) {
     const p = await api.get(`/orders/${query.warranty_of}`);
-    warrantyOf = p; customer = p.customer; Object.assign(f, { brand: p.brand, model: p.model, imei: p.imei, color: p.color, problem: 'Reclamo de garantía: ', priority: 'alta' });
+    warrantyOf = p; customer = p.customer; Object.assign(f, { device_type: p.device_type || 'celular', brand: p.brand, model: p.model, imei: p.imei, color: p.color, problem: 'Reclamo de garantía: ', priority: 'alta' });
   }
   if (query.appointment) {
     appointmentId = query.appointment;
     Object.assign(f, { brand: query.brand || '', model: query.model || '', problem: query.reason || '' });
+    if (DEVICE_TYPES.some(([k]) => k === query.device_type)) f.device_type = query.device_type;
     if (query.cid) customer = await api.get(`/customers/${query.cid}`).catch(() => null);
     else if (query.name) customer = { _new: true, name: query.name, phone: query.phone || '' };
   }
@@ -163,26 +165,31 @@ export async function create(el, _, query) {
   <form id="of" autocomplete="off"><div class="split">
    <div class="stack">
     <div class="card"><div class="card-h"><h3>${icon('user')} Cliente</h3></div><div class="card-b" id="cust"></div></div>
-    <div class="card"><div class="card-h"><h3>${icon('phone')} Equipo</h3></div><div class="card-b"><div class="fg c2">
-      <label class="f">Marca<input name="brand" list="dl-brands" value="${esc(f.brand || '')}" placeholder="Samsung, Motorola, iPhone…" required></label>
-      <label class="f">Modelo<input name="model" list="dl-models" value="${esc(f.model || '')}" placeholder="A32, G52, 13 Pro…" required></label>
+    <div class="card"><div class="card-h"><h3>${icon('phone')} Equipo</h3></div><div class="card-b">
+      <div class="seg mb" id="dty">${DEVICE_TYPES.map(([k, l]) => `<button type="button" data-ty="${k}" class="${k === f.device_type ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="fg c2">
+      <label class="f">Marca<input name="brand" list="dl-brands" value="${esc(f.brand || '')}" placeholder="Samsung, Motorola, Xiaomi…" required></label>
+      <label class="f">Modelo<input name="model" list="dl-models" value="${esc(f.model || '')}" placeholder="Escribí y elegí: A15, G24, Note 13…" required></label>
       <datalist id="dl-brands">${brands.map((b) => `<option value="${esc(b)}">`).join('')}</datalist><datalist id="dl-models"></datalist>
       <label class="f">IMEI / N° de serie<input name="imei" value="${esc(f.imei || '')}" inputmode="numeric" placeholder="*#06# para verlo"></label>
       <label class="f">Color<input name="color" value="${esc(f.color || '')}"></label>
+      <div class="spanall" id="q-color"></div>
       <label class="f spanall">Falla que reporta el cliente<textarea name="problem" required placeholder="Ej: se cayó y no da imagen, carga solo en cierta posición…">${esc(f.problem || '')}</textarea></label>
+      <div class="spanall" id="q-prob"></div>
       <label class="f spanall">Accesorios que deja<input name="accessories" placeholder="Ej: funda, chip, cargador (vacío = solo el equipo)"></label>
+      <div class="spanall" id="q-acc"></div>
     </div>
     <div class="section-t mt">Desbloqueo</div>
     <div class="seg" id="ut">${UNLOCK.map(([k, l]) => `<button type="button" data-u="${k}" class="${k === f.unlock_type ? 'on' : ''}">${k ? l : 'Sin bloqueo'}</button>`).join('')}</div>
     <div id="uc" class="mt-s"></div></div></div>
     <div class="card"><div class="card-h"><h3>${icon('check')} Checklist de ingreso</h3><span class="small muted">Qué funciona al recibirlo</span></div><div class="card-b" id="ck"></div></div>
-    <div class="card"><div class="card-h"><h3>${icon('alert')} Daños visibles</h3><span class="small muted">Marcá dónde tiene rayones o golpes</span></div><div class="card-b" id="dg"></div></div>
+    <div class="card" id="dg-card"><div class="card-h"><h3>${icon('alert')} Daños visibles</h3><span class="small muted">Marcá dónde tiene rayones o golpes</span></div><div class="card-b" id="dg"></div></div>
    </div>
    <div class="stack" style="position:sticky;top:80px">
     <div class="card"><div class="card-h"><h3>${icon('calc')} Presupuesto estimado</h3></div><div class="card-b">
       ${can('prices.view') ? '<div id="pp"></div>' : ''}
       <div id="its" class="mt-s"></div>
-      <div class="row mt-s"><input id="fi-d" placeholder="Agregar ítem a mano"><input id="fi-p" placeholder="$" inputmode="decimal" style="width:110px"><button type="button" class="btn icon" id="fi-a">${icon('plus')}</button></div>
+      <div class="row mt-s"><input id="fi-d" placeholder="Agregar ítem a mano"><input id="fi-p" placeholder="${can('orders.prices') ? '$' : 'A cotizar'}" inputmode="decimal" style="width:110px" ${can('orders.prices') ? '' : 'disabled'}><button type="button" class="btn icon" id="fi-a">${icon('plus')}</button></div>
     </div></div>
     <div class="card"><div class="card-h"><h3>${icon('settings')} Asignación</h3></div><div class="card-b"><div class="fg c2">
       <label class="f">Técnico<select name="technician_id">${opts(techs().map((u) => [u.id, u.name]), f.technician_id, { empty: 'Sin asignar' })}</select></label>
@@ -204,7 +211,7 @@ export async function create(el, _, query) {
   const drawCustomer = () => {
     const box = $('#cust');
     if (!customer) {
-      customerPicker(box, (c) => { customer = c; drawCustomer(); });
+      customerPicker(box, (c) => { customer = c; drawCustomer(); }, { inlineNew: true });
       box.insertAdjacentHTML('beforeend', '<div class="small muted mt-s">Escribí al menos 2 letras. Si no existe, lo creás en el momento.</div>');
       return;
     }
@@ -225,7 +232,7 @@ export async function create(el, _, query) {
   const fillModels = () => { const b = brandIn.value.trim().toLowerCase(); $('#dl-models').innerHTML = models.filter((m) => !b || m.brand.toLowerCase() === b).map((m) => `<option value="${esc(m.model)}">`).join(''); };
   const drawItems = () => {
     const tot = f.items.reduce((s, i) => s + num(i.unit_price) * (i.qty || 1), 0);
-    $('#its').innerHTML = f.items.length ? `<div class="list" style="border:1px solid var(--border);border-radius:10px">${f.items.map((i, k) => `<div class="li" style="padding:8px 12px"><div class="grow">${esc(i.description)}</div><input data-ip="${k}" value="${i.unit_price}" inputmode="decimal" style="width:100px;height:30px;text-align:right"><button type="button" class="btn sm ghost icon" data-ix="${k}">${icon('x', 14)}</button></div>`).join('')}
+    $('#its').innerHTML = f.items.length ? `<div class="list" style="border:1px solid var(--border);border-radius:10px">${f.items.map((i, k) => `<div class="li" style="padding:8px 12px"><div class="grow">${esc(i.description)}</div><input data-ip="${k}" value="${i.unit_price}" inputmode="decimal" style="width:100px;height:30px;text-align:right" ${can('orders.prices') ? '' : 'disabled title="Solo mostrador o administración cambian precios"'}><button type="button" class="btn sm ghost icon" data-ix="${k}">${icon('x', 14)}</button></div>`).join('')}
       <div class="li" style="padding:10px 12px"><b class="grow">Total estimado</b><b class="num">${money(tot)}</b></div></div>` : '<div class="small muted">Sin ítems. Podés dejarlo vacío y presupuestar después del diagnóstico.</div>';
     $$('[data-ix]').forEach((b) => b.onclick = () => { const it = f.items.splice(Number(b.dataset.ix), 1)[0]; drawItems(); if (it.price_id) $(`#pp [data-id="${it.price_id}"]`)?.classList.remove('on'); });
     $$('[data-ip]').forEach((inp) => inp.onchange = () => { f.items[Number(inp.dataset.ip)].unit_price = num(inp.value); drawItems(); });
@@ -253,7 +260,28 @@ export async function create(el, _, query) {
   };
   $$('#ut button').forEach((b) => b.onclick = () => { f.unlock_type = b.dataset.u; f.unlock_code = ''; $$('#ut button').forEach((x) => x.classList.toggle('on', x === b)); drawUnlock(); });
   drawUnlock();
-  const getCk = checklistWidget($('#ck'), f.checklist_in);
+  // Tipo de equipo: cambia el checklist, las fallas y accesorios sugeridos, y la lista de marcas y modelos
+  let ckVal = { ...f.checklist_in };
+  let getCk = () => ckVal;
+  const quick = await deviceQuick();
+  const drawType = () => {
+    const t = f.device_type;
+    getCk = checklistWidget($('#ck'), ckVal, { items: checklistFor(t), onChange: (v) => { ckVal = v; } });
+    $('#dg-card').hidden = !['celular', 'tablet'].includes(t);
+    quickChips($('#q-prob'), quick.problems?.[t] || quick.problems?.celular || [], $('[name=problem]'), { mode: 'append' });
+    quickChips($('#q-acc'), quick.accessories?.[t] || quick.accessories?.celular || [], $('[name=accessories]'), { mode: 'toggle' });
+  };
+  quickChips($('#q-color'), quick.colors || [], $('[name=color]'), { mode: 'set' });
+  $$('#dty button').forEach((b) => b.onclick = () => {
+    f.device_type = b.dataset.ty; $$('#dty button').forEach((x) => x.classList.toggle('on', x === b));
+    ckVal = Object.fromEntries(Object.entries(getCk()).filter(([k]) => checklistFor(f.device_type).includes(k)));
+    drawType();
+  });
+  drawType();
+  attachDevicePicker({ brand: brandIn, model: modelIn, imei: $('[name=imei]'), type: () => f.device_type, onPick: (d) => {
+    if (d.type && d.type !== f.device_type && DEVICE_TYPES.some(([k]) => k === d.type)) $(`#dty [data-ty="${d.type}"]`)?.click();
+    if (!$('[name=imei]').value) $('[name=imei]').focus();
+  } });
   const getDmg = diagramWidget($('#dg'), f.damages);
   $$('[data-due]').forEach((b) => b.onclick = () => { $('[name=due_date]').value = addDays(todayISO(), Number(b.dataset.due)); });
 
@@ -261,8 +289,8 @@ export async function create(el, _, query) {
     e.preventDefault();
     if (!customer) return toast('Elegí o creá el cliente', 'err');
     const d = formData($('#of'));
-    const body = { brand: d.brand, model: d.model, imei: d.imei, color: d.color, problem: d.problem, accessories: d.accessories, technician_id: d.technician_id || null, priority: d.priority, due_date: d.due_date, internal_notes: d.internal_notes,
-      unlock_type: f.unlock_type, unlock_code: f.unlock_type === 'patron' ? getPattern() : f.unlock_code, checklist_in: getCk(), damages: getDmg(), items: f.items.map(({ price_id, ...i }) => i), warranty_of: warrantyOf?.id, appointment_id: appointmentId };
+    const body = { device_type: f.device_type, brand: d.brand, model: d.model, imei: d.imei, color: d.color, problem: d.problem, accessories: d.accessories, technician_id: d.technician_id || null, priority: d.priority, due_date: d.due_date, internal_notes: d.internal_notes,
+      unlock_type: f.unlock_type, unlock_code: f.unlock_type === 'patron' ? getPattern() : f.unlock_code, checklist_in: getCk(), damages: ['celular', 'tablet'].includes(f.device_type) ? getDmg() : [], items: f.items.map(({ price_id, ...i }) => i), warranty_of: warrantyOf?.id, appointment_id: appointmentId };
     if (customer._new) body.customer = { name: $('#cn').value.trim(), phone: $('#cp').value.trim(), email: $('#ce').value.trim(), dni: $('#cd').value.trim() };
     else body.customer_id = customer.id;
     if (customer._new && !body.customer.name) return toast('Falta el nombre del cliente', 'err');
@@ -306,7 +334,7 @@ export async function detail(el, [id]) {
         ${o.items.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Descripción</th><th class="c">Cant.</th><th class="r">Precio</th><th class="r">Subtotal</th><th></th></tr></thead><tbody>
         ${o.items.map((i) => `<tr><td><div class="bold">${esc(i.description)}</div><div class="small muted">${i.kind === 'repuesto' ? `Repuesto de stock${i.unit_cost ? ` · costo ${money(i.unit_cost)}` : ''}${!i.unit_price ? ' · <i>no se muestra al cliente</i>' : ''}` : i.kind === 'servicio' ? 'Servicio' : 'Ítem'}</div></td>
           <td class="c"><input data-q="${i.id}" value="${i.qty}" style="width:58px;text-align:center" ${closed ? 'disabled' : ''}></td>
-          <td class="r"><input data-p="${i.id}" value="${i.unit_price}" inputmode="decimal" style="width:110px;text-align:right" ${closed ? 'disabled' : ''}></td>
+          <td class="r"><input data-p="${i.id}" value="${i.unit_price}" inputmode="decimal" style="width:110px;text-align:right" ${closed || !can('orders.prices') ? 'disabled' : ''}></td>
           <td class="r num bold">${money(i.qty * i.unit_price)}</td><td class="r">${closed ? '' : `<button class="btn sm ghost icon" data-rm="${i.id}">${icon('trash', 15)}</button>`}</td></tr>`).join('')}</tbody></table></div>` : empty('Todavía no hay trabajos cargados', 'calc')}
         ${closed ? '' : `<div class="card-b row wrap" style="border-top:1px solid var(--border)">${can('prices.view') ? `<button class="btn sm" id="add-s">${icon('tag', 15)} Servicio de la lista</button>` : ''}<button class="btn sm" id="add-p">${icon('box', 15)} Repuesto del stock</button><button class="btn sm" id="add-f">${icon('plus', 15)} Ítem libre</button></div>`}
         <div class="totals"><div class="r"><span class="muted">Total</span><b class="num">${money(o.total)}</b></div>
@@ -338,9 +366,9 @@ export async function detail(el, [id]) {
         ${o.customer.history.length ? `<dt>Otras órdenes</dt><dd>${o.customer.history.map((h) => `<a href="#/ordenes/${h.id}">${esc(h.code)}</a> <span class="muted small">${esc(device(h))}</span>`).join('<br>')}</dd>` : ''}</dl></div></div>
 
       <div class="card"><div class="card-h"><h3>${icon('phone')} Equipo</h3><button class="btn sm ghost" id="e-edit">${icon('edit', 14)} Editar</button></div><div class="card-b"><dl class="kv">
-        <dt>Equipo</dt><dd>${esc(device(o))}${o.color ? ` · ${esc(o.color)}` : ''}</dd><dt>IMEI</dt><dd>${esc(o.imei || '—')}</dd>
+        <dt>Equipo</dt><dd>${o.device_type && o.device_type !== 'celular' ? `<span class="badge">${esc(typeLabel(o.device_type))}</span> ` : ''}${esc(device(o))}${o.color ? ` · ${esc(o.color)}` : ''}</dd><dt>IMEI</dt><dd>${esc(o.imei || '—')}</dd>
         <dt>Accesorios</dt><dd>${esc(o.accessories || 'Solo el equipo')}</dd>
-        <dt>Desbloqueo</dt><dd>${o.unlock_type ? `${esc((UNLOCK.find((u) => u[0] === o.unlock_type) || [])[1] || o.unlock_type)} ${o.unlock_type === 'patron' ? '' : `<span id="uv" class="bold" data-c="${esc(o.unlock_code || '')}">••••</span> <button class="btn sm ghost icon" id="ushow">${icon('eye', 14)}</button>`}` : 'Sin bloqueo'}</dd></dl>
+        <dt>Desbloqueo</dt><dd>${o.unlock_type ? `${esc((UNLOCK.find((u) => u[0] === o.unlock_type) || [])[1] || o.unlock_type)} ${o.unlock_type === 'patron' ? '' : `<span id="uv" class="bold" data-c="${esc(o.unlock_code || '')}">••••</span> <button class="btn sm ghost icon" id="ushow">${icon('eye', 14)}</button>`}${o.unlock_code_error ? `<div class="small muted">${esc(o.unlock_code_error)}</div>` : ''}` : 'Sin bloqueo'}</dd></dl>
         ${o.unlock_type === 'patron' && o.unlock_code ? '<div id="upat" class="mt-s"></div>' : ''}
         <div class="fg c2 mt"><label class="f">Técnico<select id="e-tech">${opts(techs().map((u) => [u.id, u.name]), o.technician_id, { empty: 'Sin asignar' })}</select></label>
         <label class="f">Prioridad<select id="e-prio">${opts(Object.entries(PRIO).map(([k, [l]]) => [k, l]), o.priority)}</select></label>
@@ -379,7 +407,7 @@ export async function detail(el, [id]) {
     if ($('#b-ai')) { $('#b-ai').onclick = () => aiDiagnose(o, refresh); $('#b-ask').onclick = () => openAssistant({ order: o }); }
     if ($('#b-del')) $('#b-del').onclick = () => deliverModal(o, refresh);
     if ($('#b-war')) $('#b-war').onclick = () => { location.hash = `#/ordenes/nueva?warranty_of=${o.id}`; };
-    if ($('#b-rm')) $('#b-rm').onclick = async () => { if (await confirmBox(`¿Eliminar la orden ${esc(o.code)}? Se devuelven al stock los repuestos usados. Esta acción no se puede deshacer.`, { ok: 'Eliminar', danger: true })) { await api.del(`/orders/${o.id}`).catch(fail); toast('Orden eliminada'); location.hash = '#/ordenes'; } };
+    if ($('#b-rm')) $('#b-rm').onclick = async () => { if (await confirmBox(`¿Eliminar la orden ${esc(o.code)}? Se devuelven al stock los repuestos usados. Esta acción no se puede deshacer.`, { ok: 'Eliminar', danger: true })) { try { await api.del(`/orders/${o.id}`); toast('Orden eliminada'); location.hash = '#/ordenes'; } catch (e) { fail(e); } } };
     $$('[data-ans]').forEach((b) => b.onclick = async () => { await api.post(`/orders/${o.id}/budget/answer`, { approved: b.dataset.ans === '1' }).catch(fail); refresh(); });
     $$('[data-q]').forEach((i) => i.onchange = async () => { await api.put(`/orders/${o.id}/items/${i.dataset.q}`, { qty: num(i.value) }).catch(fail); refresh(); });
     $$('[data-p]').forEach((i) => i.onchange = async () => { await api.put(`/orders/${o.id}/items/${i.dataset.p}`, { unit_price: num(i.value) }).catch(fail); refresh(); });
@@ -398,9 +426,9 @@ export async function detail(el, [id]) {
       for (const f of files) { try { await api.post(`/orders/${o.id}/photos`, { data: await resizeImage(f), public: false }); } catch (err) { fail(err); } }
       refresh();
     };
-    const getCk = checklistWidget($('#ck'), o.checklist_in);
+    const getCk = checklistWidget($('#ck'), o.checklist_in, { items: checklistFor(o.device_type) });
     const getDmg = diagramWidget($('#dg'), o.damages);
-    if ($('#ckout')) checklistWidget($('#ckout'), o.checklist_out, { readonly: true });
+    if ($('#ckout')) checklistWidget($('#ckout'), o.checklist_out, { readonly: true, items: checklistFor(o.device_type) });
     $('#ck-save').onclick = () => upd({ checklist_in: getCk(), damages: getDmg() });
     if ($('#upat')) patternWidget($('#upat'), o.unlock_code, { readonly: true });
     if ($('#ushow')) $('#ushow').onclick = () => { const s = $('#uv'); s.textContent = s.textContent === '••••' ? s.dataset.c || '(vacío)' : '••••'; };
@@ -442,15 +470,15 @@ export async function detail(el, [id]) {
   }
   function addPart() {
     const m = modal({ title: 'Agregar repuesto del stock', size: 'wide', body: `<div id="ps"></div><div class="small muted mt-s">Se descuenta del stock al agregarlo. Si lo cobrás dentro de un servicio, dejá el precio en $0 y no se mostrará al cliente.</div>` });
-    productSearch($('#ps', m.el), { kind: 'repuesto', onPick: (p) => {
+    productSearch($('#ps', m.el), { kind: 'repuesto', forModel: o.model || '', onPick: (p) => {
       m.close();
-      modal({ title: esc(p.name), body: `<form class="fg c2" id="pf"><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio al cliente<input name="unit_price" data-num value="0" inputmode="decimal"><small>$0 = incluido en el servicio</small></label></form>
-        <div class="small muted mt-s">Stock disponible: ${p.stock} · costo ${money(p.cost)} · precio sugerido ${money(p.price)}</div>`,
+      modal({ title: esc(p.name), body: `<form class="fg c2" id="pf"><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio al cliente<input name="unit_price" data-num value="0" inputmode="decimal" ${can('orders.prices') ? '' : `disabled`}><small>$0 = incluido en el servicio</small></label></form>
+        <div class="small muted mt-s">Stock disponible: ${p.stock}${can('finance') ? ` · costo ${money(p.cost)}` : ''} · precio sugerido ${money(p.price)}</div>`,
       actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (el) => { const d = formData($('#pf', el)); await api.post(`/orders/${o.id}/items`, { kind: 'repuesto', product_id: p.id, qty: d.qty || 1, unit_price: d.unit_price || 0 }); toast('Repuesto agregado y descontado del stock'); refresh(); } }] });
     } });
   }
   function addFree() {
-    modal({ title: 'Agregar ítem', body: `<form class="fg c2" id="ff"><label class="f spanall">Descripción<input name="description" required placeholder="Ej: Limpieza por humedad"></label><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio unitario<input name="unit_price" data-num inputmode="decimal"></label>
+    modal({ title: 'Agregar ítem', body: `<form class="fg c2" id="ff"><label class="f spanall">Descripción<input name="description" required placeholder="Ej: Limpieza por humedad"></label><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio unitario<input name="unit_price" data-num inputmode="decimal" ${can('orders.prices') ? '' : 'disabled placeholder="A cotizar"'}></label>
       <label class="f spanall">Costo (opcional)<input name="unit_cost" data-num inputmode="decimal"><small>Para calcular tu ganancia en reportes</small></label></form>`,
     actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (el) => { const d = formData($('#ff', el)); await api.post(`/orders/${o.id}/items`, { kind: 'otro', ...d }); refresh(); } }] });
   }
@@ -461,6 +489,7 @@ export async function detail(el, [id]) {
   function editDevice() {
     let getPat = () => o.unlock_code; let ut = o.unlock_type || '';
     modal({ title: 'Editar datos del equipo', size: 'wide', body: `<form class="fg c2" id="edf">
+      <label class="f spanall">Tipo de equipo<select name="device_type" id="edty">${opts(DEVICE_TYPES, o.device_type || 'celular')}</select></label>
       <label class="f">Marca<input name="brand" value="${esc(o.brand || '')}"></label><label class="f">Modelo<input name="model" value="${esc(o.model || '')}"></label>
       <label class="f">IMEI<input name="imei" value="${esc(o.imei || '')}"></label><label class="f">Color<input name="color" value="${esc(o.color || '')}"></label>
       <label class="f spanall">Accesorios<input name="accessories" value="${esc(o.accessories || '')}"></label>
@@ -468,6 +497,7 @@ export async function detail(el, [id]) {
     onMount: (el) => {
       const drawU = () => { const box = $('#eduv', el); if (ut === 'patron') getPat = patternWidget(box, o.unlock_type === 'patron' ? o.unlock_code : ''); else { box.innerHTML = ut ? `<label class="f">Código<input id="educ" value="${esc(o.unlock_type === ut ? o.unlock_code || '' : '')}"></label>` : ''; getPat = () => $('#educ', el)?.value || ''; } };
       $('#edut', el).onchange = (e) => { ut = e.target.value; drawU(); }; drawU();
+      attachDevicePicker({ brand: $('[name=brand]', el), model: $('[name=model]', el), imei: $('[name=imei]', el), type: () => $('#edty', el).value });
     },
     actions: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async (el) => { const d = formData($('#edf', el)); d.unlock_code = getPat(); await api.put(`/orders/${o.id}`, d); toast('Datos actualizados'); refresh(); } }] });
   }

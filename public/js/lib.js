@@ -6,7 +6,20 @@ export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const money = (n) => '$ ' + Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
-export const num = (v) => { const n = Number(String(v ?? '').replace(/\./g, '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+export const num = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  let s = String(v ?? '').trim().replace(/\s+/g, '');
+  if (!s) return 0;
+  if (s.includes(',') && s.includes('.')) {
+    s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  } else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) {
+    s = s.replace(/\./g, '');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+};
 export const fdate = (s) => { if (!s) return ''; const [y, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
 export const fdatetime = (s) => (s ? `${fdate(s)} ${String(s).slice(11, 16)}` : '');
 export const ago = (s) => {
@@ -20,11 +33,32 @@ export const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.se
 export const initials = (n) => String(n || '?').split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
 export const device = (o) => [o.brand, o.model].filter(Boolean).join(' ') || 'Equipo';
 
+// ---------- Actividad del usuario (para el cierre de sesión por inactividad) ----------
+// Se guarda en localStorage para que varias pestañas abiertas cuenten como una sola sesión.
+const ACT_KEY = 'ct_last_activity';
+let lastAct = 0; // abrir o recargar la página cuenta como actividad (se marca abajo)
+export const lastActivity = () => Math.max(lastAct, Number(localStorage.getItem(ACT_KEY)) || 0);
+export function markActivity(force) {
+  const now = Date.now();
+  if (force !== true && now - lastAct < 5000) return;
+  lastAct = now; try { localStorage.setItem(ACT_KEY, String(now)); } catch { /* modo privado */ }
+}
+['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'].forEach((ev) => addEventListener(ev, markActivity, { capture: true, passive: true }));
+markActivity();
+
 // ---------- API ----------
-export async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch('/api' + path, { method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+// background: consultas automáticas (notificaciones) que no cuentan como actividad para el servidor.
+export async function api(path, { method = 'GET', body, background = false, signal } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (background) headers['X-CT-Background'] = '1';
+  const res = await fetch('/api' + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, credentials: 'same-origin', signal });
   let data = null; try { data = await res.json(); } catch { /* sin cuerpo */ }
-  if (res.status === 401 && !path.startsWith('/auth/')) { location.hash = '#/login'; throw new Error('Sesión expirada'); }
+  if (res.status === 401 && !path.startsWith('/auth/')) {
+    const msg = data?.error || 'Sesión expirada. Volvé a ingresar.';
+    dispatchEvent(new CustomEvent('ct:session-ended', { detail: msg }));
+    throw new Error(msg);
+  }
   if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
   return data;
 }
@@ -57,6 +91,8 @@ const I = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  barcode: '<path d="M3 5v14M7 5v14M10 5v14M14 5v14M17 5v14M21 5v14" stroke-width="1.6"/><path d="M5 5v14M12 5v14M19 5v14" stroke-width="0.8"/>',
+  phone2: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',
   minus: '<path d="M5 12h14"/>',
@@ -76,6 +112,8 @@ const I = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   dollar: '<path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  whatsapp: '<path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21"/><path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1"/>',
+  print: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8"/>',
   up: '<path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/>',
@@ -89,6 +127,7 @@ const I = {
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
   send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
   sparkle: '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   package_in: '<path d="M12 3v12M8 11l4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
 };
 export const icon = (n, size) => `<svg class="i" viewBox="0 0 24 24"${size ? ` style="width:${size}px;height:${size}px"` : ''}>${I[n] || I.box}</svg>`;
@@ -111,7 +150,8 @@ export function modal({ title, body = '', size = '', actions = [], onMount, dism
     <div class="modal-b">${body}</div>${actions.length ? `<div class="modal-f">${actions.map((a, i) => `<button class="btn ${a.cls || ''}" data-a="${i}">${a.label}</button>`).join('')}</div>` : ''}</div>`;
   document.body.appendChild(bg);
   const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  // Escape cierra solo la ventana de arriba (cuando hay una ventana abierta encima de otra)
+  const onKey = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.modal-bg')].pop() === bg) close(); };
   document.addEventListener('keydown', onKey);
   $('[data-x]', bg).onclick = close;
   if (dismiss) bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
@@ -160,6 +200,34 @@ export const pageHead = (title, sub = '', acts = '', backHref = '') => `${backHr
   <div class="ph"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="acts">${acts}</div></div>`;
 export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
+// ---------- Desplegables de autocompletado ----------
+// Evita que un desplegable vuelva a aparecer después de elegir una opción (sobre todo en celulares):
+//  - las búsquedas viejas que terminan tarde se descartan (número de versión),
+//  - solo se muestra si el campo sigue enfocado,
+//  - al elegir / cerrar se cancela la búsqueda pendiente,
+//  - tocar fuera del campo o del desplegable lo cierra.
+export function dropdownGuard(input, dd) {
+  let timer = null; let ver = 0;
+  const g = {
+    later(fn, ms = 150) { clearTimeout(timer); const v = ++ver; timer = setTimeout(() => fn(v), ms); },
+    now(fn) { clearTimeout(timer); const v = ++ver; return fn(v); },
+    ok: (v) => v === ver && document.activeElement === input,
+    close() { clearTimeout(timer); ver++; dd.hidden = true; },
+  };
+  dd._guard = g;
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) g.close(); }, 150));
+  return g;
+}
+if (typeof document !== 'undefined' && !window.__ctDropdownCloser) {
+  window.__ctDropdownCloser = true;
+  document.addEventListener('pointerdown', (e) => {
+    for (const dd of document.querySelectorAll('.dropdown:not([hidden])')) {
+      const box = dd.parentElement;
+      if (box && !box.contains(e.target)) { if (dd._guard) dd._guard.close(); else dd.hidden = true; }
+    }
+  }, true);
+}
+
 // Abre WhatsApp sin que el navegador bloquee la ventana (se abre antes de la llamada al servidor)
 export async function openWhatsApp(getUrl) {
   const w = window.open('about:blank', '_blank');
@@ -171,7 +239,20 @@ export async function openWhatsApp(getUrl) {
 }
 export function waUrl(phone, text) {
   let d = String(phone || '').replace(/\D/g, ''); const cc = state.settings.wa_country || '549';
-  if (d) { if (d.startsWith('00')) d = d.slice(2); if (cc === '549') { if (d.startsWith('549')) { } else if (d.startsWith('54')) d = '549' + d.slice(2); else { if (d.startsWith('0')) d = d.slice(1); d = '549' + d; } } else if (!d.startsWith(cc)) d = cc + d.replace(/^0/, ''); }
+  if (d) {
+    if (d.startsWith('00')) d = d.slice(2);
+    if (cc === '549') {
+      if (d.startsWith('549')) d = d.slice(3);
+      else if (d.startsWith('54')) d = d.slice(2);
+      if (d.startsWith('0')) d = d.slice(1);
+      if (d.length === 12) {
+        if (d.startsWith('1115')) d = '11' + d.slice(4);
+        else if (/^\d{3}15\d{7}$/.test(d)) d = d.slice(0, 3) + d.slice(5);
+        else if (/^\d{4}15\d{6}$/.test(d)) d = d.slice(0, 4) + d.slice(6);
+      }
+      d = '549' + d;
+    } else if (!d.startsWith(cc)) d = cc + d.replace(/^0/, '');
+  }
   return `https://api.whatsapp.com/send?phone=${d}&text=${encodeURIComponent(text)}`;
 }
 export const fill = (tpl, vars) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : m));
@@ -196,23 +277,78 @@ export function lightbox(src) {
 }
 
 // Buscador de clientes con alta rápida. onPick(cliente | {nuevo})
-export function customerPicker(container, onPick, { allowNew = true } = {}) {
-  container.innerHTML = `<div class="rel"><div class="search" style="max-width:none">${icon('search')}<input placeholder="Buscar cliente por nombre, teléfono o DNI…" autocomplete="off"></div><div class="dropdown" hidden></div></div>`;
+// Buscador genérico con desplegable y opción "Crear …" (clientes, vendedores, etc.)
+export function searchPicker(container, { placeholder, search, render, newLabel, onNew, onPick, minChars = 2 }) {
+  container.innerHTML = `<div class="rel"><div class="search" style="max-width:none">${icon('search')}<input placeholder="${esc(placeholder)}" autocomplete="off"></div><div class="dropdown" hidden></div></div>`;
   const input = $('input', container); const dd = $('.dropdown', container);
-  const run = debounce(async () => {
+  const g = dropdownGuard(input, dd);
+  const run = () => g.later(async (v) => {
     const term = input.value.trim();
-    if (term.length < 2) { dd.hidden = true; return; }
-    const list = await api.get('/customers' + qs({ q: term, limit: 8 })).catch(() => []);
-    dd.innerHTML = list.map((c) => `<div class="it" data-id="${c.id}"><span class="avatar" style="width:28px;height:28px;font-size:11px">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${esc(c.phone || '')} ${c.orders_count ? `· ${c.orders_count} órdenes` : ''}</div></div></div>`).join('')
-      + (allowNew ? `<div class="it" data-new>${icon('plus')}<b>Crear cliente “${esc(term)}”</b></div>` : '') || '<div class="empty">Sin resultados</div>';
+    if (term.length < minChars) { g.close(); return; }
+    const list = await search(term).catch(() => []);
+    if (!g.ok(v)) return; // ya eligió, cerró o siguió escribiendo
+    dd.innerHTML = list.map((c, i) => `<div class="it" data-i="${i}">${render(c)}</div>`).join('')
+      + (onNew ? `<div class="it" data-new>${icon('plus')}<b>${esc(newLabel(term))}</b></div>` : '') || '<div class="empty">Sin resultados</div>';
     dd.hidden = false;
-    $$('.it', dd).forEach((it) => it.onclick = () => {
-      dd.hidden = true;
-      if (it.dataset.new !== undefined) onPick({ _new: true, name: term });
-      else onPick(list.find((c) => String(c.id) === it.dataset.id));
+    $$('.it', dd).forEach((it) => it.onmousedown = (ev) => {
+      ev.preventDefault(); g.close();
+      if (it.dataset.new !== undefined) onNew(term); else onPick(list[Number(it.dataset.i)]);
     });
-  });
-  input.addEventListener('input', run);
-  input.addEventListener('blur', () => setTimeout(() => { dd.hidden = true; }, 200));
+  }, 250);
+  input.addEventListener('input', (e) => { if (e.isTrusted) run(); });
   return input;
+}
+const looksLikePhone = (t) => /^[\d\s+()-]{6,}$/.test(t);
+const personRow = (c, extra = '') => `<span class="avatar" style="width:28px;height:28px;font-size:11px">${esc(initials(c.name))}</span><div><b>${esc(c.name)}</b><div class="small muted">${esc([c.phone, c.dni ? `DNI ${c.dni}` : ''].filter(Boolean).join(' · '))} ${extra}</div></div>`;
+
+// Alta rápida de cliente en una ventana encima de la actual (no hace falta ir a Clientes)
+export function quickCustomer(term, onCreated) {
+  const phone = looksLikePhone(term) ? term : ''; const name = phone ? '' : term;
+  modal({ title: 'Nuevo cliente', body: `<form class="fg c2" id="qcf" onsubmit="return false">
+    <label class="f spanall">Nombre y apellido<input name="name" value="${esc(name)}" required></label>
+    <label class="f">WhatsApp / teléfono<input name="phone" value="${esc(phone)}" inputmode="tel" placeholder="11 2345 6789"></label>
+    <label class="f">DNI / CUIT<input name="dni" inputmode="numeric"></label>
+    <label class="f spanall">Email<input name="email" type="email"></label></form>`,
+  actions: [{ label: 'Cancelar' }, { label: 'Crear cliente', cls: 'primary', onClick: async (el) => {
+    const d = formData($('#qcf', el)); if (!d.name?.trim()) { toast('Falta el nombre', 'err'); return false; }
+    const c = await api.post('/customers', d); toast('Cliente creado'); onCreated(c);
+  } }] });
+}
+
+// inlineNew: en vez de abrir la ventana de alta, devuelve { _new, name } para que la pantalla pida los datos (órdenes y turnos)
+export function customerPicker(container, onPick, { allowNew = true, inlineNew = false } = {}) {
+  return searchPicker(container, {
+    placeholder: 'Buscar cliente por nombre, teléfono o DNI…',
+    search: (term) => api.get('/customers' + qs({ q: term, limit: 8 })),
+    render: (c) => personRow(c, c.orders_count ? `· ${c.orders_count} órdenes` : ''),
+    newLabel: (term) => `Crear cliente “${term}”`,
+    onNew: allowNew ? (term) => (inlineNew ? onPick({ _new: true, name: looksLikePhone(term) ? '' : term, phone: looksLikePhone(term) ? term : '' }) : quickCustomer(term, onPick)) : null,
+    onPick,
+  });
+}
+
+// Vendedores (particulares a los que se les compra un usado): agenda aparte de Clientes
+export function quickSeller(term, onCreated, s = {}) {
+  const phone = looksLikePhone(term) ? term : ''; const name = phone ? '' : term;
+  modal({ title: s.id ? 'Editar vendedor' : 'Nuevo vendedor', body: `<form class="fg c2" id="qsf" onsubmit="return false">
+    <label class="f spanall">Nombre y apellido<input name="name" value="${esc(s.name ?? name)}" required></label>
+    <label class="f">DNI <small class="muted">(recomendado)</small><input name="dni" inputmode="numeric" value="${esc(s.dni || '')}"></label>
+    <label class="f">Teléfono<input name="phone" inputmode="tel" value="${esc(s.phone ?? phone)}"></label>
+    <label class="f spanall">Dirección<input name="address" value="${esc(s.address || '')}"></label>
+    <label class="f spanall">Notas<textarea name="notes" style="min-height:50px">${esc(s.notes || '')}</textarea></label></form>
+    <p class="small muted" style="margin:8px 0 0">Solo el nombre es obligatorio. El DNI sirve para respaldar la compra si el IMEI tuviera algún reclamo.</p>`,
+  actions: [{ label: 'Cancelar' }, { label: s.id ? 'Guardar' : 'Crear vendedor', cls: 'primary', onClick: async (el) => {
+    const d = formData($('#qsf', el)); if (!d.name?.trim()) { toast('Falta el nombre', 'err'); return false; }
+    const r = s.id ? await api.put(`/sellers/${s.id}`, d) : await api.post('/sellers', d); toast(s.id ? 'Vendedor guardado' : 'Vendedor creado'); onCreated(r);
+  } }] });
+}
+export function sellerPicker(container, onPick) {
+  return searchPicker(container, {
+    placeholder: 'Buscar vendedor por nombre, DNI o teléfono…',
+    search: (term) => api.get('/sellers' + qs({ q: term, limit: 8 })),
+    render: (c) => personRow(c, c.devices_count ? `· ${c.devices_count} equipo(s) comprados` : ''),
+    newLabel: (term) => `Nuevo vendedor “${term}”`,
+    onNew: (term) => quickSeller(term, onPick),
+    onPick,
+  });
 }
