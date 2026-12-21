@@ -115,7 +115,7 @@ export async function prices(el, _, query) {
             const variant = inp.dataset.pid ? inp.dataset.var : sel ? sel.value : inp.dataset.var;
             if (inp.value.trim() === '' && inp.dataset.pid) { await api.del(`/catalog/prices/${inp.dataset.pid}`); toast('Precio quitado'); return draw(); }
             if (inp.value.trim() === '') return;
-            if (inp.dataset.pid) await api.put(`/catalog/prices/${inp.dataset.pid}`, { price: num(inp.value) });
+            if (inp.dataset.pid) { await api.put(`/catalog/prices/${inp.dataset.pid}`, { price: num(inp.value) }); draw(); }
             else { await api.post('/catalog/prices', { model_id: general ? null : model.id, service_id: inp.dataset.sid, variant, price: num(inp.value) }); draw(); }
             toast('Precio guardado');
           } catch (e) { fail(e); }

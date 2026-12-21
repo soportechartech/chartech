@@ -48,8 +48,8 @@ function checkUnique(d, id = null) {
     if (ex) throw conflict(`Ya hay un equipo en venta con ese ${col === 'serial' ? 'número de serie' : 'IMEI'}: ${ex.code} ${ex.brand} ${ex.model}`);
   }
   if (d.barcode) {
-    const p = q.get('SELECT name FROM products WHERE barcode=? OR code=?', d.barcode, d.barcode);
-    const e = q.get('SELECT code FROM devices WHERE (barcode=? OR code=?) AND id IS NOT ?', d.barcode, d.barcode, id);
+    const p = q.get('SELECT name FROM products WHERE active=1 AND (barcode=? OR code=?)', d.barcode, d.barcode);
+    const e = q.get('SELECT code FROM devices WHERE deleted_at IS NULL AND (barcode=? OR code=?) AND id IS NOT ?', d.barcode, d.barcode, id);
     if (p || e) throw conflict(`Ese código de barras ya está asignado a ${p ? `"${p.name}"` : e.code}`);
   }
 }
@@ -248,8 +248,22 @@ r.post('/:id(\\d+)/purchase', perm('devices.edit'), h((req) => {
   return { ok: true };
 }));
 
+// ---------- Borrado lógico (solo borradores/equipos sin venta ni movimientos activos) ----------
+r.delete('/:id(\\d+)', perm('devices.edit'), h((req) => {
+  const d = getDevice(req.params.id);
+  if (d.status === 'vendido') throw bad('No se puede eliminar un equipo vendido: anulá la venta primero');
+  if (d.status === 'reservado') throw bad('No se puede eliminar un equipo reservado: cancelá la reserva primero');
+  const activeCash = q.get('SELECT COUNT(*) n FROM device_costs WHERE device_id=? AND voided_at IS NULL AND cash_movement_id IS NOT NULL', d.id).n;
+  if (activeCash) throw bad('El equipo tiene gastos cargados en la caja: anulalos desde el libro de costos antes de eliminarlo');
+  const activeParts = q.get('SELECT COUNT(*) n FROM device_costs WHERE device_id=? AND voided_at IS NULL AND product_id IS NOT NULL', d.id).n;
+  if (activeParts) throw bad('El equipo tiene repuestos descontados del stock: anulalos desde el libro de costos antes de eliminarlo');
+  q.run("UPDATE devices SET deleted_at=datetime('now','localtime'), published=0, updated_at=datetime('now','localtime') WHERE id=?", d.id);
+  return { ok: true };
+}));
+
 // ---------- Fotos ----------
 const IMG = { jpg: [0xff, 0xd8, 0xff], png: [0x89, 0x50, 0x4e, 0x47], webp: [0x52, 0x49, 0x46, 0x46] };
+const WEBP_SIG = [0x57, 0x45, 0x50, 0x42];
 r.post('/:id(\\d+)/photos', h((req) => {
   if (!can(req.user, 'devices.edit') && !can(req.user, 'devices.prep')) throw Object.assign(new Error('No tenés permiso para esta acción'), { status: 403, expose: true });
   const d = getDevice(req.params.id);
@@ -257,7 +271,8 @@ r.post('/:id(\\d+)/photos', h((req) => {
   if (!m) throw bad('Imagen inválida');
   const ext = m[1] === 'png' ? 'png' : m[1] === 'webp' ? 'webp' : 'jpg';
   const buf = Buffer.from(m[2], 'base64');
-  if (!IMG[ext].every((b, i) => buf[i] === b)) throw bad('El archivo no es una imagen válida');
+  const magicOk = buf.length >= 12 && IMG[ext].every((b, i) => buf[i] === b) && (ext !== 'webp' || WEBP_SIG.every((b, i) => buf[8 + i] === b));
+  if (!magicOk) throw bad('El archivo no es una imagen válida');
   if (q.get('SELECT COUNT(*) n FROM device_photos WHERE device_id=?', d.id).n >= 12) throw bad('Máximo 12 fotos por equipo');
   const filename = `${d.code}-${randToken(16)}.${ext}`;
   fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);

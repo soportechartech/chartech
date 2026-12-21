@@ -15,7 +15,12 @@ export const permsOf = (u) => (u.role === 'admin' ? ['*'] : ROLE_PERMS[u.role] |
 const hashTok = (t) => crypto.createHash('sha256').update(t).digest('hex');
 export function parseCookies(req) {
   const o = {};
-  (req.headers.cookie || '').split(';').forEach((c) => { const i = c.indexOf('='); if (i > 0) o[c.slice(0, i).trim()] = decodeURIComponent(c.slice(i + 1).trim()); });
+  (req.headers.cookie || '').split(';').forEach((c) => {
+    const i = c.indexOf('=');
+    if (i <= 0) return;
+    const raw = c.slice(i + 1).trim();
+    try { o[c.slice(0, i).trim()] = decodeURIComponent(raw); } catch { o[c.slice(0, i).trim()] = raw; }
+  });
   return o;
 }
 // Cierre de sesión por inactividad: si pasan SESSION_IDLE_MINUTES (3 h por defecto) sin usar el sistema, hay que volver a ingresar.

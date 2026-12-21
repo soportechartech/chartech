@@ -44,10 +44,10 @@ export function addEvent(orderId, type, message, isPublic = false, userId = null
 }
 
 export function warrantyDays(order) {
-  if (order.warranty_days !== null && order.warranty_days !== undefined && order.warranty_days !== '') return Number(order.warranty_days);
+  if (order.warranty_days !== null && order.warranty_days !== undefined && order.warranty_days !== '') return Math.max(0, Number(order.warranty_days) || 0);
   const r = q.get('SELECT MAX(s.warranty_days) w FROM order_items i JOIN services s ON s.id=i.service_id WHERE i.order_id=?', order.id);
-  if (r && r.w !== null) return r.w;
-  return Number(getSettings().default_warranty_days) || 30;
+  if (r && r.w !== null) return Math.max(0, Number(r.w) || 0);
+  return Math.max(0, Number(getSettings().default_warranty_days) || 30);
 }
 
 export function setStatus(order, statusId, user, note = '', isPublic = true) {
@@ -57,7 +57,11 @@ export function setStatus(order, statusId, user, note = '', isPublic = true) {
   if (st.kind === 'delivered') {
     if (!order.warranty_until) {
       const wd = warrantyDays(order);
-      q.run("UPDATE orders SET delivered_at=COALESCE(delivered_at,datetime('now','localtime')), warranty_days=?, warranty_until=date('now','localtime',?) WHERE id=?", wd, `+${wd} days`, order.id);
+      if (wd > 0) {
+        q.run("UPDATE orders SET delivered_at=COALESCE(delivered_at,datetime('now','localtime')), warranty_days=?, warranty_until=date('now','localtime',?) WHERE id=?", wd, `+${wd} days`, order.id);
+      } else {
+        q.run("UPDATE orders SET delivered_at=COALESCE(delivered_at,datetime('now','localtime')), warranty_days=0, warranty_until=NULL WHERE id=?", order.id);
+      }
     }
   } else if (st.kind === 'cancelled') {
     if (!order.delivered_at) q.run("UPDATE orders SET delivered_at=datetime('now','localtime') WHERE id=?", order.id);

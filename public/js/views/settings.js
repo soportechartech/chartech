@@ -1,4 +1,4 @@
-import { state, can, api, $, $$, esc, icon, fdatetime, debounce, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, qs } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, num, fdatetime, debounce, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, qs } from '../lib.js';
 import { refreshAiTop, openAssistant } from '../ai.js';
 import { DEVICE_TYPES, typeLabel, resetDeviceQuick } from '../device-picker.js';
 
@@ -10,18 +10,22 @@ const toList = (s) => String(s || '').split('\n').map((x) => x.trim()).filter(Bo
 
 export async function settings(el, _, query) {
   let tab = query.tab || 'negocio';
-  el.innerHTML = pageHead('Configuración', 'Datos del negocio, mensajes, estados, usuarios y respaldos') + `<div class="tabs">${[['negocio', 'Negocio'], ['mensajes', 'Mensajes'], ['estados', 'Estados de reparación'], ['listas', 'Listas'], ['catalogo', 'Marcas y modelos'], ['email', 'Email'], ['ia', 'Inteligencia artificial'], ['usuarios', 'Usuarios'], ['respaldos', 'Respaldos']].map(([k, l]) => `<a data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="sc">${loading()}</div>`;
+  el.innerHTML = pageHead('Configuración', 'Datos del negocio, equipos, mensajes, estados, usuarios y respaldos') + `<div class="tabs">${[['negocio', 'Negocio'], ['equipos', 'Equipos y recargos'], ['mensajes', 'Mensajes'], ['estados', 'Estados de reparación'], ['listas', 'Listas'], ['catalogo', 'Marcas y modelos'], ['email', 'Email'], ['ia', 'Inteligencia artificial'], ['usuarios', 'Usuarios'], ['respaldos', 'Respaldos']].map(([k, l]) => `<a data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="sc">${loading()}</div>`;
   let s = await api.get('/settings');
   const saveBtn = '<div class="mt"><button class="btn primary" id="sv">' + icon('check') + ' Guardar cambios</button></div>';
   const bindSave = (collect) => { $('#sv').onclick = async () => { try { await api.put('/settings', collect()); s = await api.get('/settings'); await refreshMe(); toast('Configuración guardada'); } catch (e) { fail(e); } }; };
   const views = {
     negocio() {
-      $('#sc').innerHTML = `<div class="grid g2"><div class="card"><div class="card-h"><h3>Datos del negocio</h3></div><div class="card-b"><form class="fg c2" id="f">
+      $('#sc').innerHTML = `<div class="grid g2"><div class="stack"><div class="card"><div class="card-h"><h3>Datos del negocio</h3></div><div class="card-b"><form class="fg c2" id="f">
         <label class="f">Nombre<input name="business_name" value="${esc(s.business_name)}"></label><label class="f">Bajada<input name="business_tagline" value="${esc(s.business_tagline)}"></label>
         <label class="f">Teléfono<input name="phone" value="${esc(s.phone)}"></label><label class="f">WhatsApp<input name="whatsapp" value="${esc(s.whatsapp)}"></label>
         <label class="f">Email<input name="email" value="${esc(s.email)}"></label><label class="f">Instagram<input name="instagram" value="${esc(s.instagram)}" placeholder="@chartech"></label>
         <label class="f">Dirección<input name="address" value="${esc(s.address)}"></label><label class="f">CUIT<input name="cuit" value="${esc(s.cuit)}"></label>
         <label class="f spanall">Horario de atención<input name="hours" value="${esc(s.hours)}"></label></form></div></div>
+      <div class="card"><div class="card-h"><h3>Impresión térmica y etiquetas</h3></div><div class="card-b"><form class="fg c2" id="fp">
+        <label class="f">Ancho de ticket térmico<select name="ticket_width">${opts([['80mm', '80 mm (estándar)'], ['58mm', '58 mm (compacta)']], s.ticket_width || '80mm')}</select><small>Se usa por defecto en tickets de orden, venta y arqueo</small></label>
+        <label class="f">Tamaño de etiqueta adhesiva<select name="label_size">${opts([['50x25', '50×25 mm (chica)'], ['60x40', '60×40 mm (mediana con QR)']], s.label_size || '50x25')}</select><small>Para pegar en equipos al ingresar o exhibir</small></label>
+      </form></div></div></div>
       <div class="stack"><div class="card"><div class="card-h"><h3>Reparaciones</h3></div><div class="card-b"><form class="fg c2" id="f2">
         <label class="f">Garantía por defecto (días)<input name="default_warranty_days" data-num value="${s.default_warranty_days}"><small>Si el servicio no define una propia</small></label>
         <label class="f">Validez del presupuesto (días)<input name="budget_validity_days" data-num value="${s.budget_validity_days}"></label>
@@ -32,7 +36,40 @@ export async function settings(el, _, query) {
         <div class="small muted" style="align-self:center">Ejemplo: repuesto $15.000 + envío $4.000 = $19.000; mano de obra 100 % = $19.000; total $38.000 → <b>$40.000</b>. Para aplicar cambios a los precios ya calculados usá “Recalcular mano de obra” en la Lista de precios.</div>
         <label class="f spanall">Dirección pública (para el link de seguimiento)<input name="public_url" value="${esc(s.public_url)}" placeholder="https://chartech.tudominio.com"><small>Dejalo vacío mientras lo uses solo en el local. Para que tus clientes vean el seguimiento desde su casa, seguí la guía “Acceso desde internet” del LEEME.</small></label></form></div></div>
       <div class="card"><div class="card-h"><h3>Condiciones impresas en la orden</h3></div><div class="card-b"><textarea id="terms" style="min-height:170px">${esc(s.order_terms)}</textarea><div class="small muted mt-s">Una condición por línea. Podés usar {validez}.</div></div></div></div></div>${saveBtn}`;
-      bindSave(() => ({ ...formData($('#f')), ...formData($('#f2')), order_terms: $('#terms').value }));
+      bindSave(() => ({ ...formData($('#f')), ...formData($('#fp')), ...formData($('#f2')), order_terms: $('#terms').value }));
+    },
+    equipos() {
+      const methods = Array.isArray(s.payment_methods) && s.payment_methods.length ? s.payment_methods : ['Efectivo', 'Transferencia', 'Mercado Pago', 'Tarjeta de débito', 'Tarjeta de crédito'];
+      const fees = s.payment_fees || {};
+      $('#sc').innerHTML = `<div class="grid g2">
+        <div class="card"><div class="card-h"><h3>Comisiones / recargos por medio de pago</h3></div><div class="card-b">
+          <p class="small muted" style="margin-top:0">Porcentaje que cobra cada medio al vender un equipo (0 % = sin recargo). Al vender, el sistema suma el recargo al cliente automáticamente salvo que marques “Promo: sin recargo”.</p>
+          <div class="tbl-wrap"><table class="t"><thead><tr><th>Medio de pago</th><th class="r" style="width:150px">Comisión / Recargo (%)</th></tr></thead><tbody>
+            ${methods.map((m) => `<tr><td><b>${esc(m)}</b></td><td class="r"><input data-fee="${esc(m)}" data-num inputmode="decimal" value="${fees[m] ?? 0}" style="width:100px;text-align:right"></td></tr>`).join('')}
+          </tbody></table></div>
+          <p class="small muted mt-s">Los medios de pago se agregan o quitan desde la pestaña <b>Listas</b>. Máximo permitido: 50 %.</p>
+        </div></div>
+        <div class="stack">
+          <div class="card"><div class="card-h"><h3>Garantías, reservas y stock de equipos</h3></div><div class="card-b"><form class="fg c2" id="feq">
+            <label class="f">Garantía equipos nuevos (días)<input name="device_warranty_new" data-num value="${s.device_warranty_new ?? 180}"></label>
+            <label class="f">Garantía usados / reacond. (días)<input name="device_warranty_used" data-num value="${s.device_warranty_used ?? 90}"></label>
+            <label class="f">Duración de reserva (días)<input name="reservation_days" data-num value="${s.reservation_days ?? 7}"><small>Por defecto al reservar con seña</small></label>
+            <label class="f">Alerta equipo estancado (días)<input name="device_stale_days" data-num value="${s.device_stale_days ?? 60}"><small>Marca el equipo como estancado</small></label>
+          </form></div></div>
+          <div class="card"><div class="card-h"><h3>Condiciones de garantía de equipos</h3></div><div class="card-b">
+            <textarea id="dterms" style="min-height:130px">${esc(s.device_terms || '')}</textarea>
+            <div class="small muted mt-s">Se imprime al pie del comprobante de venta de equipos.</div>
+          </div></div>
+        </div>
+      </div>${saveBtn}`;
+      bindSave(() => {
+        const payment_fees = {};
+        $$('[data-fee]').forEach((inp) => {
+          const v = num(inp.value);
+          if (v > 0) payment_fees[inp.dataset.fee] = v;
+        });
+        return { ...formData($('#feq')), device_terms: $('#dterms').value, payment_fees };
+      });
     },
     mensajes() {
       const t = (k, label, help) => `<label class="f">${label}<textarea name="${k}" style="min-height:120px">${esc(s[k])}</textarea>${help ? `<small>${help}</small>` : ''}</label>`;
@@ -265,13 +302,44 @@ export async function settings(el, _, query) {
     async respaldos() {
       const list = await api.get('/backups');
       const fmtBk = (s) => { const d = new Date(s); return Number.isNaN(d.getTime()) ? fdatetime(String(s).replace('T', ' ')) : d.toLocaleString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
-      $('#sc').innerHTML = `<div class="grid g2"><div class="card"><div class="card-h"><h3>Copias de seguridad</h3><button class="btn sm primary" id="bk">${icon('db')} Crear copia ahora</button></div><div class="list" style="max-height:480px;overflow:auto">${list.length ? list.map((b) => `<div class="li"><div class="dev-ic">${icon('db')}</div><div class="grow"><div class="t1">${esc(b.name)}</div><div class="t2">${esc(fmtBk(b.created_at))} · ${(b.size / 1024 / 1024).toFixed(2)} MB</div></div><a class="btn sm" href="/api/backups/${encodeURIComponent(b.name)}">${icon('download', 14)} Descargar</a></div>`).join('') : empty('Todavía no hay copias', 'db')}</div></div>
-      <div class="card"><div class="card-h"><h3>Cómo funcionan</h3></div><div class="card-b small" style="line-height:1.7">
-        <p style="margin-top:0">El sistema hace <b>una copia automática por día</b> (al iniciar y cada día a la madrugada) y guarda las últimas 30.</p>
-        <p>Para tener una copia fuera de la PC, configurá la carpeta de respaldos dentro de <b>Google Drive para escritorio</b> o OneDrive (ver LEEME, sección “Respaldos”).</p>
-        <p>Para restaurar: cerrá CharTech, reemplazá <code>data\\chartech.db</code> por la copia (renombrada a chartech.db) y volvé a abrirlo.</p>
-        <p class="muted">Las fotos de las órdenes están en <code>data\\uploads</code>: copiá esa carpeta también cuando cambies de equipo.</p></div></div></div>`;
-      $('#bk').onclick = async () => { try { const r = await api.post('/backups'); toast(`Copia creada: ${r.name}`); views.respaldos(); } catch (e) { fail(e); } };
+      const tag = (b) => b.full ? '<span class="badge violet">Completo + fotos</span>' : b.premigration ? '<span class="badge warn">Pre-migración</span>' : b.prerestore ? '<span class="badge warn">Pre-restauración</span>' : '';
+      $('#sc').innerHTML = `<div class="grid g2"><div class="card"><div class="card-h" style="flex-wrap:wrap;gap:8px"><h3>Copias de seguridad</h3><div class="row wrap" style="gap:6px"><button class="btn sm" id="bk">${icon('db', 14)} Solo base (.db)</button><button class="btn sm primary" id="bkf">${icon('download', 14)} Completo + fotos (.zip)</button></div></div>
+      <div class="list" style="max-height:520px;overflow:auto">${list.length ? list.map((b) => `<div class="li"><div class="dev-ic">${icon('db')}</div><div class="grow"><div class="t1">${esc(b.name)} ${tag(b)}</div><div class="t2">${esc(fmtBk(b.created_at))} · ${(b.size / 1024 / 1024).toFixed(2)} MB</div></div>
+        <div class="row" style="gap:4px"><a class="btn sm" href="/api/backups/${encodeURIComponent(b.name)}">${icon('download', 14)}</a><button class="btn sm ghost" data-rs="${esc(b.name)}" title="Restaurar esta copia">${icon('refresh', 14)} Restaurar</button></div></div>`).join('') : empty('Todavía no hay copias', 'db')}</div></div>
+      <div class="stack">
+        <div class="card"><div class="card-h"><h3>Restaurar desde un archivo</h3></div><div class="card-b small" style="line-height:1.7">
+          <p style="margin-top:0">Subí una copia <code>.db</code> o un respaldo completo <code>.zip</code> descargado antes. Antes de reemplazar nada, el sistema valida el archivo y guarda automáticamente una copia de resguardo (<code>prerestauracion</code>) de tu base actual.</p>
+          <div class="row wrap mt-s" style="gap:8px"><label class="btn primary">${icon('upload', 15)} Elegir archivo (.db o .zip)<input type="file" id="bkup" accept=".db,.zip" hidden></label><span id="bkst" class="muted"></span></div>
+        </div></div>
+        <div class="card"><div class="card-h"><h3>Cómo funcionan</h3></div><div class="card-b small" style="line-height:1.7">
+          <p style="margin-top:0">El sistema hace <b>una copia automática por día</b> de la base de datos y guarda las últimas 30. Las copias <b>Completo + fotos (.zip)</b> incluyen también todas las fotos de órdenes y equipos.</p>
+          <p>Para tener una copia fuera de la PC, configurá la carpeta de respaldos dentro de <b>Google Drive para escritorio</b> o OneDrive (ver LEEME, sección “Respaldos”).</p>
+          <p class="muted" style="margin-bottom:0">Si restaurás una copia tomada en otra PC, las claves cifradas (IA / email) se vuelven a pegar desde su pestaña.</p></div></div>
+      </div></div>`;
+      const finishRestore = (r) => {
+        toast(`Respaldo restaurado (${r.stats.orders} órdenes, ${r.stats.customers} clientes${r.photos_restored ? `, ${r.photos_restored} foto(s)` : ''}). Resguardo previo: ${r.safety_backup}`);
+        setTimeout(() => location.reload(), 1200);
+      };
+      $('#bk').onclick = async () => { try { const r = await api.post('/backups', { full: false }); toast(`Copia creada: ${r.name}`); views.respaldos(); } catch (e) { fail(e); } };
+      $('#bkf').onclick = async () => { const b = $('#bkf'); b.disabled = true; try { const r = await api.post('/backups', { full: true }); toast(`Copia completa creada: ${r.name}`); views.respaldos(); } catch (e) { fail(e); } finally { b.disabled = false; } };
+      $$('[data-rs]').forEach((b) => b.onclick = async () => {
+        const name = b.dataset.rs;
+        if (!await confirmBox(`¿Restaurar la copia <b>${esc(name)}</b>? Se reemplazará la base actual (se crea antes una copia de resguardo automática).`, { ok: 'Restaurar ahora', danger: true })) return;
+        try { finishRestore(await api.post('/backups/restore', { name })); } catch (e) { fail(e); }
+      });
+      $('#bkup').onchange = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        if (!await confirmBox(`¿Restaurar el archivo <b>${esc(file.name)}</b> (${(file.size / 1024 / 1024).toFixed(2)} MB)? Se valida antes de aplicarlo y se crea un resguardo automático de tu base actual.`, { ok: 'Subir y restaurar', danger: true })) return;
+        $('#bkst').textContent = 'Validando y restaurando…';
+        try {
+          const res = await fetch('/api/backups/restore-upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, credentials: 'same-origin' });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+          finishRestore(data);
+        } catch (err) { $('#bkst').textContent = ''; fail(err); }
+      };
     },
   };
   $$('.tabs a').forEach((a) => a.onclick = () => { tab = a.dataset.t; $$('.tabs a').forEach((x) => x.classList.toggle('on', x === a)); views[tab](); });

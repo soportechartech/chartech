@@ -1,12 +1,17 @@
-// Páginas públicas: seguimiento del cliente (/t/:token), aprobación de presupuesto, QR e impresión A4
+// Páginas públicas: seguimiento del cliente (/t/:token), aprobación de presupuesto, QR, impresión A4, tickets térmicos (58/80 mm) y etiquetas adhesivas.
 import { Router } from 'express';
 import QRCode from 'qrcode';
 import { q } from './db.js';
 import { getSettings, esc, money, fdate, fdatetime, publicUrl, fill, notify, waLink } from './util.js';
+import { can } from './auth.js';
 import { getOrder, getOrderByToken, customerItems as orderItems, addEvent, setStatus, statusByKind } from './orders-core.js';
 import { phoneSvg, MARK_TYPES } from './diagram.js';
+import { svg as barcodeSvg } from './barcode.js';
+import { take } from './ratelimit.js';
 
 const r = Router();
+const pubLimit = () => Math.max(10, Number(process.env.PUBLIC_RATE_LIMIT) || 60);
+const budLimit = () => Math.max(5, Number(process.env.PUBLIC_BUDGET_LIMIT) || 15);
 
 // Un presupuesto enviado vence a los "budget_validity_days" días (0 o vacío = no vence)
 export function budgetExpired(o, s) {
@@ -20,6 +25,7 @@ const qrSvg = (text) => QRCode.toString(text, { type: 'svg', margin: 0, errorCor
 
 // Solo para usuarios del sistema o para links del propio negocio (no es un generador de QR abierto).
 r.get('/qr.svg', async (req, res) => {
+  if (!req.user && !take([{ key: `pub-qr:${req.ip}`, limit: pubLimit(), windowMs: 60_000 }])) return res.status(429).end();
   const text = String(req.query.text || '').slice(0, 600);
   if (!text) return res.status(400).end();
   if (!req.user && !text.startsWith(publicUrl(req))) return res.status(403).end();
@@ -101,6 +107,9 @@ ${photos.length ? `<div class="card"><h2>Fotos</h2><div class="ph">${photos.map(
 }
 
 r.get('/t/:token', (req, res) => {
+  if (!take([{ key: `pub-ord:${req.ip}`, limit: pubLimit(), windowMs: 60_000 }])) {
+    return res.status(429).send('<h2 style="font-family:sans-serif;text-align:center;margin-top:60px">Demasiadas consultas. Esperá un minuto e intentá de nuevo.</h2>');
+  }
   const o = getOrderByToken(req.params.token);
   if (!o) return res.status(404).send('<h2 style="font-family:sans-serif;text-align:center;margin-top:60px">Orden no encontrada</h2>');
   const flash = { aprobado: '¡Gracias! Registramos tu aprobación. Ya seguimos con la reparación.', rechazado: 'Registramos que rechazaste el presupuesto. Te contactamos para coordinar el retiro.' }[req.query.r] || '';
@@ -108,6 +117,9 @@ r.get('/t/:token', (req, res) => {
 });
 
 r.post('/t/:token/presupuesto', (req, res) => {
+  if (!take([{ key: `pub-bud:${req.ip}`, limit: budLimit(), windowMs: 10 * 60_000 }])) {
+    return res.status(429).send('Demasiados envíos. Esperá unos minutos e intentá de nuevo.');
+  }
   const o = getOrderByToken(req.params.token);
   if (!o) return res.status(404).send('Orden no encontrada');
   if (o.budget_status === 'enviado' && !budgetExpired(o, getSettings())) {
@@ -121,10 +133,225 @@ r.post('/t/:token/presupuesto', (req, res) => {
   res.redirect(303, `/t/${o.token}`);
 });
 
+// ---------- Ticket térmico (58 mm / 80 mm) ----------
+const thermalCss = (w) => `
+@page{size:${w}mm auto;margin:2mm}*{box-sizing:border-box}
+body{margin:0;font-family:'Courier New',ui-monospace,Consolas,monospace;color:#000;background:#E4E4E7;font-size:${w === 58 ? '10.5px' : '12px'};line-height:1.35}
+.bar{position:sticky;top:0;background:#18181B;color:#fff;padding:10px;display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;font-family:Inter,Arial,sans-serif;font-size:13px}
+.bar a,.bar button{background:#3F3F46;color:#fff;border:0;padding:7px 12px;border-radius:7px;font-weight:600;cursor:pointer;text-decoration:none;font-size:13px}
+.bar .on,.bar .pri{background:#5B21B6}
+.tkt{width:${w}mm;margin:16px auto;background:#fff;padding:${w === 58 ? '3mm 2.5mm' : '4mm 3.5mm'};box-shadow:0 4px 24px rgba(0,0,0,.16)}
+.c{text-align:center}.r{text-align:right}.b{font-weight:700}
+.hd h1{margin:0;font-size:${w === 58 ? '15px' : '17px'};text-transform:uppercase;letter-spacing:.3px}
+.hd p{margin:2px 0 0;font-size:${w === 58 ? '9.5px' : '10.5px'}}
+.hr{border:0;border-top:1px dashed #000;margin:7px 0}
+.code{font-size:${w === 58 ? '15px' : '18px'};font-weight:800;margin:3px 0}
+.kv{margin:3px 0}.kv div{margin:2px 0}
+table{width:100%;border-collapse:collapse;margin:4px 0}td,th{padding:2px 0;vertical-align:top;font-size:inherit}
+.tot td{font-weight:800;font-size:${w === 58 ? '12.5px' : '14px'};padding-top:4px;border-top:1px solid #000}
+.qr{text-align:center;margin:8px 0 4px}.qr svg{width:${w === 58 ? '28mm' : '32mm'};height:${w === 58 ? '28mm' : '32mm'}}
+.terms{font-size:${w === 58 ? '8.5px' : '9.5px'};margin:6px 0;padding-left:14px}
+.sign{margin-top:26px;border-top:1px solid #000;padding-top:3px;text-align:center;font-size:10px}
+@media print{body{background:#fff}.bar{display:none!important}.tkt{margin:0;box-shadow:none;width:100%;padding:0}}`;
+
+const ticketWidth = (req, s) => (req.query.w === '58' ? 58 : req.query.w === '80' ? 80 : s.ticket_width === '58mm' ? 58 : 80);
+
+// Ticket térmico de orden (ingreso, presupuesto o entrega)
+r.get('/imprimir/ticket/:kind/:id', async (req, res, next) => {
+  try {
+    if (!req.user) return res.redirect('/#/login');
+    if (!can(req.user, 'orders')) return res.status(403).send('Sin permiso');
+    const o = getOrder(req.params.id);
+    const s = getSettings();
+    const kind = ['orden', 'presupuesto', 'entrega'].includes(req.params.kind) ? req.params.kind : 'orden';
+    const w = ticketWidth(req, s);
+    const items = orderItems(o.id);
+    const link = `${publicUrl(req)}/t/${o.token}`;
+    const qr = await qrSvg(link);
+    const title = { orden: 'ORDEN DE INGRESO', presupuesto: 'PRESUPUESTO', entrega: 'COMPROBANTE DE ENTREGA' }[kind];
+    const terms = fill(s.order_terms, { validez: s.budget_validity_days }).split('\n').filter(Boolean);
+    res.set('Cache-Control', 'no-store').send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Ticket ${esc(o.code)}</title><link rel="icon" href="/img/favicon.png">
+<style>${thermalCss(w)}</style></head><body>
+<div class="bar">
+  <a class="${w === 80 ? 'on' : ''}" href="?w=80">80 mm</a>
+  <a class="${w === 58 ? 'on' : ''}" href="?w=58">58 mm</a>
+  <a href="/imprimir/${kind}/${o.id}">Hoja A4</a>
+  <button class="pri" onclick="window.print()">Imprimir ticket</button>
+  <button onclick="window.close()">Cerrar</button>
+</div>
+<div class="tkt">
+  <div class="hd c">
+    <h1>${esc(s.business_name)}</h1>
+    <p>${esc([s.address, s.phone].filter(Boolean).join(' · '))}${s.cuit ? `<br>CUIT ${esc(s.cuit)}` : ''}</p>
+  </div>
+  <hr class="hr">
+  <div class="c"><div class="b">${title}</div><div class="code">${esc(o.code)}</div><div>${fdatetime(kind === 'entrega' ? o.delivered_at || o.updated_at : o.created_at)}</div></div>
+  <hr class="hr">
+  <div class="kv">
+    <div><span class="b">Cliente:</span> ${esc(o.customer_name)}${o.customer_phone ? ` (${esc(o.customer_phone)})` : ''}</div>
+    <div><span class="b">Equipo:</span> ${esc([o.brand, o.model].filter(Boolean).join(' ') || '—')}${o.color ? ` · ${esc(o.color)}` : ''}</div>
+    ${o.imei ? `<div><span class="b">IMEI/S/N:</span> ${esc(o.imei)}</div>` : ''}
+    ${o.accessories ? `<div><span class="b">Accesorios:</span> ${esc(o.accessories)}</div>` : ''}
+    <div><span class="b">Falla:</span> ${esc(o.problem || '—')}</div>
+    ${o.diagnosis ? `<div><span class="b">Diagnóstico:</span> ${esc(o.diagnosis)}</div>` : ''}
+  </div>
+  ${items.length ? `<hr class="hr"><table><tbody>
+    ${items.map((i) => `<tr><td>${esc(i.description)}${i.qty != 1 ? ` x${i.qty}` : ''}</td><td class="r">${esc(money(i.qty * i.unit_price))}</td></tr>`).join('')}
+    <tr class="tot"><td>TOTAL</td><td class="r">${esc(money(o.total))}</td></tr>
+    ${o.paid > 0 ? `<tr><td>Pagado</td><td class="r">${esc(money(o.paid))}</td></tr>` : ''}
+    ${o.on_account > 0 ? `<tr><td>A cta. cte.</td><td class="r">${esc(money(o.on_account))}</td></tr>` : ''}
+    <tr><td class="b">Saldo</td><td class="r b">${esc(money(Math.max(o.balance, 0)))}</td></tr>
+  </tbody></table>` : ''}
+  ${kind === 'entrega' && o.warranty_until ? `<hr class="hr"><div class="c b">GARANTÍA: ${esc(o.warranty_days)} días<br>Hasta el ${fdate(o.warranty_until)}</div>` : ''}
+  <hr class="hr">
+  <div class="qr">${qr}<div style="font-size:9px;margin-top:2px">Escaneá para seguir tu equipo</div></div>
+  ${terms.length ? `<ol class="terms">${terms.slice(0, 4).map((t) => `<li>${esc(t)}</li>`).join('')}</ol>` : ''}
+  <div class="sign">Firma del cliente</div>
+  ${s.hours ? `<div class="c" style="font-size:9px;margin-top:8px">${esc(s.hours)}</div>` : ''}
+</div>${req.query.auto ? '<script>window.onload=()=>setTimeout(()=>window.print(),250)</script>' : ''}</body></html>`);
+  } catch (e) { next(e); }
+});
+
+// Etiqueta adhesiva de orden para pegar en el equipo o bolsa (50x25 mm o 60x40 mm)
+r.get('/imprimir/etiqueta/orden/:id', async (req, res, next) => {
+  try {
+    if (!req.user) return res.redirect('/#/login');
+    if (!can(req.user, 'orders')) return res.status(403).send('Sin permiso');
+    const o = getOrder(req.params.id);
+    const s = getSettings();
+    const sz = ['50x25', '60x40'].includes(req.query.size) ? req.query.size : (s.label_size || '50x25');
+    const [w, h] = sz === '60x40' ? [60, 40] : [50, 25];
+    const eq = [o.brand, o.model].filter(Boolean).join(' ') || 'Equipo';
+    const qr = sz === '60x40' ? await qrSvg(`${publicUrl(req)}/t/${o.token}`) : '';
+    res.set('Cache-Control', 'no-store').send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Etiqueta ${esc(o.code)}</title><link rel="icon" href="/img/favicon.png">
+<style>
+@page{size:${w}mm ${h}mm;margin:0}*{box-sizing:border-box}
+body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#E4E4E7;color:#000}
+.bar{position:sticky;top:0;background:#18181B;color:#fff;padding:10px;display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;font-size:13px}
+.bar a,.bar button{background:#3F3F46;color:#fff;border:0;padding:7px 12px;border-radius:7px;font-weight:600;cursor:pointer;text-decoration:none;font-size:13px}
+.bar .on,.bar .pri{background:#5B21B6}
+.wrap{display:flex;justify-content:center;padding:24px}
+.lbl{width:${w}mm;height:${h}mm;background:#fff;padding:${sz === '60x40' ? '2.5mm 3mm' : '1.5mm 2mm'};display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,.18)}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:2mm}
+.code{font-size:${sz === '60x40' ? '13px' : '10.5px'};font-weight:800;font-family:monospace}
+.dt{font-size:${sz === '60x40' ? '8.5px' : '7px'}}
+.line{font-size:${sz === '60x40' ? '9.5px' : '7.5px'};line-height:1.2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.mid{display:flex;gap:2mm;align-items:center}.mid .grow{flex:1;min-width:0}
+.qrm svg{width:13mm;height:13mm;display:block}
+.bc{text-align:center;line-height:0}.bc svg{max-width:100%;height:${sz === '60x40' ? '9.5mm' : '6.8mm'}}
+@media print{body{background:#fff}.bar{display:none!important}.wrap{padding:0}.lbl{box-shadow:none}}
+</style></head><body>
+<div class="bar">
+  <a class="${sz === '50x25' ? 'on' : ''}" href="?size=50x25">50×25 mm</a>
+  <a class="${sz === '60x40' ? 'on' : ''}" href="?size=60x40">60×40 mm</a>
+  <button class="pri" onclick="window.print()">Imprimir etiqueta</button>
+  <button onclick="window.close()">Cerrar</button>
+</div>
+<div class="wrap"><div class="lbl">
+  <div class="row"><span class="code">${esc(o.code)}</span><span class="dt">${fdate(o.created_at)}</span></div>
+  <div class="mid"><div class="grow">
+    <div class="line"><b>${esc(o.customer_name)}</b>${o.customer_phone ? ` · ${esc(o.customer_phone)}` : ''}</div>
+    <div class="line">${esc(eq)}${o.color ? ` (${esc(o.color)})` : ''}</div>
+    ${o.problem ? `<div class="line" style="color:#222">${esc(o.problem)}</div>` : ''}
+  </div>${qr ? `<div class="qrm">${qr}</div>` : ''}</div>
+  <div class="bc">${barcodeSvg(o.code, { height: sz === '60x40' ? 28 : 20, showText: false })}</div>
+</div></div>
+</body></html>`);
+  } catch (e) { next(e); }
+});
+
+// Ticket térmico de venta de mostrador
+r.get('/imprimir/venta/:id', (req, res) => {
+  if (!req.user) return res.redirect('/#/login');
+  if (!can(req.user, 'sales')) return res.status(403).send('Sin permiso');
+  const sale = q.get('SELECT s.*, c.name customer_name, u.name user_name FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id WHERE s.id=?', Number(req.params.id));
+  if (!sale) return res.status(404).send('Venta no encontrada');
+  const items = q.all('SELECT description, qty, unit_price FROM sale_items WHERE sale_id=? ORDER BY id', sale.id);
+  const s = getSettings();
+  const w = ticketWidth(req, s);
+  res.set('Cache-Control', 'no-store').send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Ticket Venta #${sale.id}</title><link rel="icon" href="/img/favicon.png">
+<style>${thermalCss(w)}</style></head><body>
+<div class="bar">
+  <a class="${w === 80 ? 'on' : ''}" href="?w=80">80 mm</a>
+  <a class="${w === 58 ? 'on' : ''}" href="?w=58">58 mm</a>
+  <button class="pri" onclick="window.print()">Imprimir ticket</button>
+  <button onclick="window.close()">Cerrar</button>
+</div>
+<div class="tkt">
+  <div class="hd c">
+    <h1>${esc(s.business_name)}</h1>
+    <p>${esc([s.address, s.phone].filter(Boolean).join(' · '))}${s.cuit ? `<br>CUIT ${esc(s.cuit)}` : ''}</p>
+  </div>
+  <hr class="hr">
+  <div class="c"><div class="b">COMPROBANTE DE VENTA</div><div class="code">#${sale.id}</div><div>${fdatetime(sale.created_at)}</div></div>
+  <hr class="hr">
+  <div class="kv">
+    ${sale.customer_name ? `<div><span class="b">Cliente:</span> ${esc(sale.customer_name)}</div>` : ''}
+    <div><span class="b">Medio:</span> ${esc(sale.method || 'Efectivo')}${sale.on_account ? ' (cuenta corriente)' : ''}</div>
+    ${sale.user_name ? `<div><span class="b">Atendió:</span> ${esc(sale.user_name)}</div>` : ''}
+  </div>
+  <hr class="hr">
+  <table><tbody>
+    ${items.map((i) => `<tr><td>${esc(i.description)}${i.qty != 1 ? ` x${i.qty}` : ''}</td><td class="r">${esc(money(i.qty * i.unit_price))}</td></tr>`).join('')}
+    ${sale.discount > 0 ? `<tr><td>Subtotal</td><td class="r">${esc(money(sale.subtotal))}</td></tr><tr><td>Descuento</td><td class="r">− ${esc(money(sale.discount))}</td></tr>` : ''}
+    <tr class="tot"><td>TOTAL</td><td class="r">${esc(money(sale.total))}</td></tr>
+  </tbody></table>
+  ${sale.note ? `<hr class="hr"><div style="font-size:10px">${esc(sale.note)}</div>` : ''}
+  <hr class="hr">
+  <div class="c" style="font-size:9.5px">Documento no válido como factura<br>¡Gracias por tu compra!</div>
+</div>${req.query.auto ? '<script>window.onload=()=>setTimeout(()=>window.print(),250)</script>' : ''}</body></html>`);
+});
+
+// Resumen imprimible de arqueo / cierre de caja
+r.get('/imprimir/arqueo/:id', (req, res) => {
+  if (!req.user) return res.redirect('/#/login');
+  if (!can(req.user, 'cash')) return res.status(403).send('Sin permiso');
+  const cl = q.get('SELECT c.*, u.name user_name FROM cash_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.id=?', Number(req.params.id));
+  if (!cl) return res.status(404).send('Cierre de caja no encontrado');
+  const s = getSettings();
+  const w = ticketWidth(req, s);
+  let byMethod = {};
+  try { byMethod = JSON.parse(cl.by_method || '{}'); } catch { byMethod = {}; }
+  const diffTxt = Math.abs(cl.difference) < 0.01 ? 'Exacto ($ 0)' : cl.difference > 0 ? `Sobrante +${money(cl.difference)}` : `Faltante −${money(Math.abs(cl.difference))}`;
+  res.set('Cache-Control', 'no-store').send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Arqueo ${esc(fdate(cl.date))}</title><link rel="icon" href="/img/favicon.png">
+<style>${thermalCss(w)}</style></head><body>
+<div class="bar">
+  <a class="${w === 80 ? 'on' : ''}" href="?w=80">80 mm</a>
+  <a class="${w === 58 ? 'on' : ''}" href="?w=58">58 mm</a>
+  <button class="pri" onclick="window.print()">Imprimir arqueo</button>
+  <button onclick="window.close()">Cerrar</button>
+</div>
+<div class="tkt">
+  <div class="hd c"><h1>${esc(s.business_name)}</h1><p>ARQUEO Y CIERRE DE CAJA</p></div>
+  <hr class="hr">
+  <div class="kv">
+    <div><span class="b">Fecha caja:</span> ${fdate(cl.date)}</div>
+    <div><span class="b">Cerrado:</span> ${fdatetime(cl.created_at)}</div>
+    ${cl.user_name ? `<div><span class="b">Usuario:</span> ${esc(cl.user_name)}</div>` : ''}
+  </div>
+  <hr class="hr">
+  <div class="b">EFECTIVO EN CAJA</div>
+  <table><tbody>
+    <tr><td>Saldo inicial</td><td class="r">${esc(money(cl.opening_balance))}</td></tr>
+    <tr><td>Ingresos efectivo</td><td class="r">+ ${esc(money(cl.cash_ingresos))}</td></tr>
+    <tr><td>Egresos efectivo</td><td class="r">− ${esc(money(cl.cash_egresos))}</td></tr>
+    <tr><td class="b">Esperado</td><td class="r b">${esc(money(cl.expected_cash))}</td></tr>
+    <tr class="tot"><td>CONTADO</td><td class="r">${esc(money(cl.counted_cash))}</td></tr>
+    <tr><td class="b">Diferencia</td><td class="r b">${esc(diffTxt)}</td></tr>
+  </tbody></table>
+  ${Object.keys(byMethod).length ? `<hr class="hr"><div class="b">RESUMEN POR MEDIO DE PAGO</div><table><tbody>
+    ${Object.entries(byMethod).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${esc(money((v.ingresos || 0) - (v.egresos || 0)))}</td></tr>`).join('')}
+  </tbody></table>` : ''}
+  ${cl.note ? `<hr class="hr"><div><span class="b">Obs.:</span> ${esc(cl.note)}</div>` : ''}
+  <div class="sign">Firma responsable</div>
+</div></body></html>`);
+});
+
 // ---------- Impresión A4 ----------
 r.get('/imprimir/:kind/:id', async (req, res, next) => {
   try {
     if (!req.user) return res.redirect('/#/login');
+    if (!can(req.user, 'orders')) return res.status(403).send('Sin permiso');
     const o = getOrder(req.params.id);
     const s = getSettings();
     const kind = ['orden', 'presupuesto', 'entrega'].includes(req.params.kind) ? req.params.kind : 'orden';
@@ -153,9 +380,9 @@ td{padding:6px 4px;border-bottom:1px solid #F4F4F5}.r{text-align:right}.tot td{f
 .diag{display:flex;gap:14px;align-items:flex-start}.legend{font-size:10.5px;line-height:1.6}
 .terms{font-size:9.5px;color:#52525B;margin-top:10px;padding-left:14px}.sign{display:flex;gap:40px;margin-top:34px}.sign div{flex:1;border-top:1px solid #A1A1AA;text-align:center;padding-top:4px;color:#71717A;font-size:10px}
 .foot{margin-top:12px;font-size:10px;color:#71717A;text-align:center}.bar{position:sticky;top:0;background:#18181B;color:#fff;padding:10px;text-align:center}
-.bar button{background:#5B21B6;color:#fff;border:0;padding:9px 18px;border-radius:8px;font-weight:600;cursor:pointer;font-size:14px;margin:0 4px}
+.bar button,.bar a{background:#5B21B6;color:#fff;border:0;padding:9px 16px;border-radius:8px;font-weight:600;cursor:pointer;font-size:14px;margin:0 4px;text-decoration:none;display:inline-block}
 </style></head><body>
-<div class="bar noprint"><button onclick="window.print()">Imprimir / Guardar PDF</button><button onclick="window.close()" style="background:#3F3F46">Cerrar</button></div>
+<div class="bar noprint"><button onclick="window.print()">Imprimir / Guardar PDF</button><a href="/imprimir/ticket/${kind}/${o.id}" style="background:#3F3F46">Ticket térmico</a><a href="/imprimir/etiqueta/orden/${o.id}" style="background:#3F3F46">Etiqueta</a><button onclick="window.close()" style="background:#3F3F46">Cerrar</button></div>
 <div class="page">
 <div class="head"><div class="brand"><img src="/img/logo-violeta.png" alt=""><div><h1>${esc(s.business_name)}</h1>
 <p>${esc(s.business_tagline || '')}<br>${esc([s.address, s.phone, s.email].filter(Boolean).join(' · '))}${s.cuit ? `<br>CUIT ${esc(s.cuit)}` : ''}</p></div></div>

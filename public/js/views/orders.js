@@ -1,5 +1,5 @@
 import { aiOn, aiDiagnose, openAssistant, rewriteBar } from '../ai.js';
-import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, debounce, openWhatsApp, copyText, resizeImage, lightbox, customerPicker } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, debounce, openWhatsApp, copyText, resizeImage, lightbox, customerPicker, pager } from '../lib.js';
 import { attachDevicePicker, quickChips, deviceQuick, checklistFor, DEVICE_TYPES, typeLabel } from '../device-picker.js';
 import { checklistWidget, diagramWidget, patternWidget, pricePicker, productSearch, MARK_TYPES } from './widgets.js';
 
@@ -34,12 +34,22 @@ export async function composer(o, type = 'status', after) {
   onMount: (el) => rw.bind(el) || $$('#mt button', el).forEach((b) => b.onclick = async () => { type = b.dataset.t; $$('#mt button', el).forEach((x) => x.classList.toggle('on', x === b)); m = await load(type); $('#mtext', el).value = m.text; }) });
 }
 export function printMenu(o) {
-  const go = (k) => window.open(`/imprimir/${k}/${o.id}`, '_blank');
-  modal({ title: 'Imprimir / guardar PDF', body: `<div class="list" style="border:1px solid var(--border);border-radius:12px">
-    ${[['orden', 'file', 'Orden de ingreso', 'Comprobante para el cliente con datos del equipo, checklist, daños y condiciones. Con QR de seguimiento.'], ['presupuesto', 'calc', 'Presupuesto', 'Detalle de trabajos y precios, con validez y QR para aprobarlo online.'], ['entrega', 'check', 'Comprobante de entrega', 'Constancia de retiro con trabajos realizados, pagos y garantía.']]
-    .map(([k, ic, t, d]) => `<div class="li click" data-k="${k}"><div class="dev-ic">${icon(ic)}</div><div class="grow"><div class="t1">${t}</div><div class="small muted">${d}</div></div>${icon('right')}</div>`).join('')}</div>
-    <div class="small muted mt">Se abre una hoja A4. Usá <b>Imprimir</b> o elegí <b>Guardar como PDF</b> en la impresora para mandarlo por WhatsApp o email.</div>`,
-  onMount: (el, close) => $$('[data-k]', el).forEach((li) => li.onclick = () => { go(li.dataset.k); close(); }) });
+  const go = (url) => window.open(url, '_blank');
+  const row = (url, ic, t, d) => `<div class="li click" data-url="${url}"><div class="dev-ic">${icon(ic)}</div><div class="grow"><div class="t1">${t}</div><div class="small muted">${d}</div></div>${icon('right')}</div>`;
+  modal({ title: 'Imprimir / guardar PDF', body: `
+    <div class="section-t" style="margin-top:0">Hoja A4</div>
+    <div class="list mb" style="border:1px solid var(--border);border-radius:12px">
+      ${row(`/imprimir/orden/${o.id}`, 'file', 'Orden de ingreso (A4)', 'Comprobante completo con equipo, checklist, daños, condiciones y QR.')}
+      ${row(`/imprimir/presupuesto/${o.id}`, 'calc', 'Presupuesto (A4)', 'Detalle de trabajos y precios, validez y QR para aprobar online.')}
+      ${row(`/imprimir/entrega/${o.id}`, 'check', 'Comprobante de entrega (A4)', 'Constancia de retiro con trabajos realizados, pagos y garantía.')}
+    </div>
+    <div class="section-t">Impresora térmica (58 / 80 mm) y etiqueta</div>
+    <div class="list" style="border:1px solid var(--border);border-radius:12px">
+      ${row(`/imprimir/ticket/orden/${o.id}`, 'printer', 'Ticket de ingreso (58 / 80 mm)', 'Formato rollo térmico compacto con QR de seguimiento y firma.')}
+      ${row(`/imprimir/ticket/entrega/${o.id}`, 'printer', 'Ticket de entrega (58 / 80 mm)', 'Resumen de entrega con importes, garantía y QR.')}
+      ${row(`/imprimir/etiqueta/orden/${o.id}`, 'barcode', 'Etiqueta adhesiva (50×25 / 60×40 mm)', 'Código de barras, cliente y equipo para pegar en el celular o bolsa.')}
+    </div>`,
+  onMount: (el, close) => $$('[data-url]', el).forEach((li) => li.onclick = () => { go(li.dataset.url); close(); }) });
 }
 export function deliverModal(o, after) {
   let getQc = () => ({});
@@ -74,6 +84,7 @@ export function deliverModal(o, after) {
 // ---------- Listado ----------
 export async function list(el, _, query) {
   let tab = query.tab || 'open';
+  let offset = 0; const limit = 50;
   el.innerHTML = pageHead('Órdenes de reparación', 'Todos los equipos que entraron al taller', `<a class="btn" href="#/tablero">${icon('board')} Tablero</a><a class="btn primary" href="#/ordenes/nueva">${icon('plus')} Nueva orden</a>`) + `
   <div class="card"><div class="card-h" style="flex-wrap:wrap">
     <div class="seg" id="tabs">${[['open', 'En taller'], ['ready', 'Listas para retirar'], ['closed', 'Entregadas / cerradas'], ['all', 'Todas']].map(([k, l]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -81,9 +92,10 @@ export async function list(el, _, query) {
       <div class="search" style="max-width:300px">${icon('search')}<input id="q" placeholder="Código, cliente, IMEI, modelo…" value="${esc(query.q || '')}"></div>
       <select id="st" style="width:auto">${opts(state.statuses.map((s) => [s.id, s.name]), query.status_id, { empty: 'Todos los estados' })}</select>
       <select id="tec" style="width:auto">${opts(techs().map((u) => [u.id, u.name]), query.technician_id, { empty: 'Todos los técnicos' })}</select>
-    </div></div><div id="tbl">${loading()}</div></div>`;
+    </div></div><div id="tbl">${loading()}</div><div id="pg"></div></div>`;
   const load = async () => {
-    const rows = await api.get('/orders' + qs({ state: tab === 'all' ? '' : tab, q: $('#q').value.trim(), status_id: $('#st').value, technician_id: $('#tec').value }));
+    const res = await api.get('/orders' + qs({ state: tab === 'all' ? '' : tab, q: $('#q').value.trim(), status_id: $('#st').value, technician_id: $('#tec').value, paged: 1, limit, offset }));
+    const rows = res.rows;
     $('#tbl').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Orden</th><th>Equipo</th><th>Cliente</th><th>Estado</th><th>Técnico</th><th>Entrega</th><th class="r">Total</th><th class="r">Saldo</th><th></th></tr></thead><tbody>
       ${rows.map((o) => `<tr class="click" data-id="${o.id}"><td><b>${esc(o.code)}</b><div class="small muted">${ago(o.created_at)}</div></td>
         <td><div class="bold">${esc(device(o))}</div><div class="small muted ellipsis">${esc(o.problem || '')}</div></td>
@@ -93,11 +105,13 @@ export async function list(el, _, query) {
         <td class="r num">${money(o.total)}</td><td class="r num ${o.balance > 0 ? 'warn-t bold' : 'muted'}">${money(Math.max(o.balance, 0))}</td>
         <td class="r"><button class="btn sm wa icon" data-wa="${o.id}" title="Avisar por WhatsApp">${icon('wa', 15)}</button></td></tr>`).join('')}</tbody></table></div>`
       : empty(tab === 'ready' ? 'No hay equipos listos para retirar' : 'No hay órdenes para mostrar', 'wrench');
+    pager($('#pg'), { total: res.total, offset, limit, label: 'órdenes', onChange: (o) => { offset = o; load(); } });
     $$('tr[data-id]').forEach((tr) => tr.onclick = (e) => { if (e.target.closest('[data-wa]')) return; location.hash = `#/ordenes/${tr.dataset.id}`; });
     $$('[data-wa]').forEach((b) => b.onclick = () => sendWhatsApp(rows.find((o) => String(o.id) === b.dataset.wa)));
   };
-  $$('#tabs button').forEach((b) => b.onclick = () => { tab = b.dataset.t; $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b)); load(); });
-  $('#q').oninput = debounce(load, 250); $('#st').onchange = load; $('#tec').onchange = load;
+  const resetLoad = () => { offset = 0; load(); };
+  $$('#tabs button').forEach((b) => b.onclick = () => { tab = b.dataset.t; $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b)); resetLoad(); });
+  $('#q').oninput = debounce(resetLoad, 250); $('#st').onchange = resetLoad; $('#tec').onchange = resetLoad;
   await load();
 }
 
@@ -332,7 +346,7 @@ export async function detail(el, [id]) {
     <div class="split"><div class="stack">
       <div class="card"><div class="card-h"><h3>${icon('calc')} Presupuesto y trabajos</h3><div class="row">${badge(...bs)}${o.budget_status === 'enviado' ? `<button class="btn sm" data-ans="1">${icon('check', 14)} Aprobado</button><button class="btn sm" data-ans="0">${icon('x', 14)} Rechazado</button>` : ''}</div></div>
         ${o.items.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Descripción</th><th class="c">Cant.</th><th class="r">Precio</th><th class="r">Subtotal</th><th></th></tr></thead><tbody>
-        ${o.items.map((i) => `<tr><td><div class="bold">${esc(i.description)}</div><div class="small muted">${i.kind === 'repuesto' ? `Repuesto de stock${i.unit_cost ? ` · costo ${money(i.unit_cost)}` : ''}${!i.unit_price ? ' · <i>no se muestra al cliente</i>' : ''}` : i.kind === 'servicio' ? 'Servicio' : 'Ítem'}</div></td>
+        ${o.items.map((i) => `<tr><td><div class="bold">${esc(i.description)}</div><div class="small muted">${i.kind === 'repuesto' ? `Repuesto de stock${can('finance') && i.unit_cost ? ` · costo ${money(i.unit_cost)}` : ''}${!i.unit_price ? ' · <i>no se muestra al cliente</i>' : ''}` : i.kind === 'servicio' ? 'Servicio' : 'Ítem'}</div></td>
           <td class="c"><input data-q="${i.id}" value="${i.qty}" style="width:58px;text-align:center" ${closed ? 'disabled' : ''}></td>
           <td class="r"><input data-p="${i.id}" value="${i.unit_price}" inputmode="decimal" style="width:110px;text-align:right" ${closed || !can('orders.prices') ? 'disabled' : ''}></td>
           <td class="r num bold">${money(i.qty * i.unit_price)}</td><td class="r">${closed ? '' : `<button class="btn sm ghost icon" data-rm="${i.id}">${icon('trash', 15)}</button>`}</td></tr>`).join('')}</tbody></table></div>` : empty('Todavía no hay trabajos cargados', 'calc')}
@@ -457,13 +471,26 @@ export async function detail(el, [id]) {
       const desc = p.service_name + (p.variant ? ` (${p.variant})` : '');
       let usePart = false;
       if (p.product_id) {
-        usePart = await new Promise((res) => modal({ title: 'Repuesto vinculado', body: `<p style="margin:0">Este servicio usa <b>${esc(p.product_name)}</b> (stock actual: ${p.product_stock}). ¿Lo descontamos del stock ahora?</p>`,
-          actions: [{ label: 'No, después', onClick: () => res(false) }, { label: 'Sí, descontar', cls: 'primary', onClick: () => res(true) }] }));
+        usePart = await new Promise((res) => {
+          let settled = false;
+          const done = (v) => { if (!settled) { settled = true; res(v); } };
+          modal({
+            title: 'Repuesto vinculado',
+            body: `<p style="margin:0">Este servicio usa <b>${esc(p.product_name)}</b> (stock actual: ${p.product_stock}). ¿Lo descontamos del stock ahora?</p>`,
+            onClose: () => done(null),
+            actions: [
+              { label: 'No, después', onClick: () => done(false) },
+              { label: 'Sí, descontar', cls: 'primary', onClick: () => done(true) },
+            ],
+          });
+        });
+        if (usePart === null) return;
       }
       try {
-        await api.post(`/orders/${o.id}/items`, { kind: 'servicio', description: desc, service_id: p.service_id, unit_price: p.price });
-        if (usePart) await api.post(`/orders/${o.id}/items`, { kind: 'repuesto', product_id: p.product_id, unit_price: 0 });
-        m.close(); toast('Servicio agregado'); refresh();
+        const items = [{ kind: 'servicio', description: desc, service_id: p.service_id, unit_price: p.price }];
+        if (usePart) items.push({ kind: 'repuesto', product_id: p.product_id, unit_price: 0 });
+        await api.post(`/orders/${o.id}/items`, items.length > 1 ? { items } : items[0]);
+        m.close(); toast(usePart ? 'Servicio y repuesto agregados' : 'Servicio agregado'); refresh();
       } catch (e) { fail(e); }
     };
     $('#sq', m.el).oninput = draw; draw();
@@ -479,7 +506,7 @@ export async function detail(el, [id]) {
   }
   function addFree() {
     modal({ title: 'Agregar ítem', body: `<form class="fg c2" id="ff"><label class="f spanall">Descripción<input name="description" required placeholder="Ej: Limpieza por humedad"></label><label class="f">Cantidad<input name="qty" data-num value="1"></label><label class="f">Precio unitario<input name="unit_price" data-num inputmode="decimal" ${can('orders.prices') ? '' : 'disabled placeholder="A cotizar"'}></label>
-      <label class="f spanall">Costo (opcional)<input name="unit_cost" data-num inputmode="decimal"><small>Para calcular tu ganancia en reportes</small></label></form>`,
+      ${can('finance') || can('orders.prices') ? '<label class="f spanall">Costo (opcional)<input name="unit_cost" data-num inputmode="decimal"><small>Para calcular tu ganancia en reportes</small></label>' : ''}</form>`,
     actions: [{ label: 'Cancelar' }, { label: 'Agregar', cls: 'primary', onClick: async (el) => { const d = formData($('#ff', el)); await api.post(`/orders/${o.id}/items`, { kind: 'otro', ...d }); refresh(); } }] });
   }
   function payModal() {

@@ -12,11 +12,23 @@ export const BACKUP_DIR = path.resolve(APP_DIR, process.env.BACKUP_DIR || path.j
 for (const d of [DATA_DIR, UPLOADS_DIR, BACKUP_DIR]) fs.mkdirSync(d, { recursive: true });
 
 export const DB_FILE = path.join(DATA_DIR, 'chartech.db');
-export const db = new DatabaseSync(DB_FILE);
 // fold(texto): minúsculas y sin acentos, para buscar "modulo" y encontrar "Módulo"
 export const fold = (v) => (v == null ? '' : String(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
-db.function('fold', { deterministic: true }, fold);
-db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+function openDb() {
+  const inst = new DatabaseSync(DB_FILE);
+  inst.function('fold', { deterministic: true }, fold);
+  inst.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+  return inst;
+}
+export let db = openDb();
+export function closeDb() {
+  try { db.close(); } catch { /* ya cerrada */ }
+}
+export function reopenDb() {
+  closeDb();
+  db = openDb();
+  return migrate();
+}
 
 const norm = (v) => (v === undefined ? null : typeof v === 'boolean' ? (v ? 1 : 0) : v);
 export const q = {
@@ -111,6 +123,7 @@ export const DEFAULT_SETTINGS = {
   email_footer: 'Gracias por confiar en nosotros.',
   ai_enabled: true, ai_api_key: '', ai_model: '', ai_roles: ['tecnico', 'mostrador'], ai_instructions: '', ai_photos: true,
   smtp_host: '', smtp_port: 587, smtp_secure: false, smtp_user: '', smtp_pass: '', smtp_from: '',
+  ticket_width: '80mm', label_size: '50x25',
 };
 
 const DEFAULT_STATUSES = [

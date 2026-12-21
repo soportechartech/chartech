@@ -1,4 +1,4 @@
-import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, waUrl } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, statusBadge, badge, empty, loading, pageHead, waUrl, pager } from '../lib.js';
 import { sendWhatsApp } from './orders.js';
 import { aiOn, openAssistant } from '../ai.js';
 
@@ -44,22 +44,94 @@ export async function dashboard(el) {
   if ($('#h-ai')) $('#h-ai').onclick = () => openAssistant({ prompt: 'Dame el resumen del día: qué tengo pendiente, qué está atrasado, qué hay para entregar o avisar, y qué debería priorizar hoy.' });
 }
 
-// ---------- Caja ----------
+// ---------- Caja y arqueos ----------
 export async function cash(el, _, query) {
   const fin = can('finance');
   let from = query.from || todayISO(); let to = query.to || todayISO();
-  el.innerHTML = pageHead('Caja', fin ? 'Ingresos y egresos por día y medio de pago' : 'Movimientos de hoy', `${fin ? `<input type="date" id="f1" value="${from}" style="width:auto"><input type="date" id="f2" value="${to}" style="width:auto">` : ''}
-    <button class="btn" id="in">${icon('plus')} Ingreso</button><button class="btn" id="out">${icon('minus')} Egreso / gasto</button><button class="btn ghost icon" id="pr" title="Imprimir">${icon('printer')}</button>`) + '<div id="cb"></div>';
+  let offset = 0; const limit = 100;
+  el.innerHTML = pageHead('Caja', fin ? 'Ingresos, egresos y arqueo diario por medio de pago' : 'Movimientos de hoy y cierre de caja', `${fin ? `<input type="date" id="f1" value="${from}" style="width:auto"><input type="date" id="f2" value="${to}" style="width:auto">` : ''}
+    <button class="btn primary" id="cl">${icon('check')} Arqueo / Cerrar caja</button><button class="btn" id="in">${icon('plus')} Ingreso</button><button class="btn" id="out">${icon('minus')} Egreso / gasto</button><button class="btn ghost icon" id="pr" title="Imprimir">${icon('printer')}</button>`) + '<div id="cb"></div>';
+
+  const diffBadge = (d) => (Math.abs(d) < 0.01 ? '<span class="badge ok">Exacto</span>' : d > 0 ? `<span class="badge warn">Sobrante +${money(d)}</span>` : `<span class="badge danger">Faltante −${money(Math.abs(d))}</span>`);
+
+  const openClosureModal = async () => {
+    const targetDate = fin && from === to ? from : todayISO();
+    const { preview: p } = await api.get('/cash/closures' + qs({ date: targetDate }));
+    if (p.closed) {
+      return modal({
+        title: `Caja ya cerrada (${fdate(p.date)})`,
+        body: `<p style="margin-top:0">El cierre del <b>${fdate(p.date)}</b> ya fue registrado por <b>${esc(p.closed.user_name || '')}</b>.</p>
+          <div class="list" style="border:1px solid var(--border);border-radius:10px">
+            <div class="li" style="padding:7px 12px"><span class="grow">Saldo inicial</span><b>${money(p.closed.opening_balance)}</b></div>
+            <div class="li" style="padding:7px 12px"><span class="grow">Efectivo esperado</span><b>${money(p.closed.expected_cash)}</b></div>
+            <div class="li" style="padding:7px 12px"><span class="grow">Efectivo contado</span><b>${money(p.closed.counted_cash)}</b></div>
+            <div class="li" style="padding:7px 12px"><span class="grow">Diferencia</span>${diffBadge(p.closed.difference)}</div>
+          </div>${p.closed.note ? `<p class="small muted mt-s">Obs.: ${esc(p.closed.note)}</p>` : ''}`,
+        actions: [
+          { label: 'Cerrar' },
+          { label: `${icon('printer')} Imprimir arqueo`, cls: 'primary', onClick: () => { window.open(`/imprimir/arqueo/${p.closed.id}`, '_blank'); } },
+        ],
+      });
+    }
+    const otherMethods = Object.entries(p.by_method || {}).filter(([k]) => k !== 'Efectivo');
+    const m = modal({
+      title: `Arqueo y cierre de caja · ${fdate(p.date)}`,
+      size: 'wide',
+      body: `<form class="fg c2" id="clf">
+        <label class="f">Saldo inicial en efectivo<input name="opening_balance" id="cl-op" data-num inputmode="decimal" value="${p.opening_balance}"><small>${p.prev_closure_date ? `Tomado del cierre del ${fdate(p.prev_closure_date)}` : 'Efectivo con el que arrancó la caja'}</small></label>
+        <label class="f">Efectivo contado ahora<input name="counted_cash" id="cl-ct" data-num inputmode="decimal" value="${p.expected_cash}" autofocus><small>Contá billetes y monedas en el cajón</small></label>
+        <div class="spanall" id="cl-sum"></div>
+        ${otherMethods.length ? `<div class="spanall"><div class="section-t" style="margin-top:4px">Otros medios de pago del día (referencia)</div><div class="list" style="border:1px solid var(--border);border-radius:10px">${otherMethods.map(([k, v]) => `<div class="li" style="padding:6px 12px"><span class="grow">${esc(k)}</span><span class="small muted">+${money(v.ingresos)} · −${money(v.egresos)}</span><b class="num">${money(v.ingresos - v.egresos)}</b></div>`).join('')}</div></div>` : ''}
+        <label class="f spanall">Observaciones<input name="note" placeholder="Ej: cambio en caja chica, faltante por vuelto…"></label>
+      </form>`,
+      actions: [
+        { label: 'Cancelar' },
+        { label: `${icon('check')} Confirmar cierre`, cls: 'primary', onClick: async (elM) => {
+          const d = formData($('#clf', elM));
+          const created = await api.post('/cash/closures', { date: p.date, opening_balance: d.opening_balance, counted_cash: d.counted_cash, note: d.note });
+          toast('Cierre de caja registrado');
+          await load();
+          if (await confirmBox('¿Querés imprimir el comprobante del arqueo?', { ok: 'Imprimir' })) window.open(`/imprimir/arqueo/${created.id}`, '_blank');
+        } },
+      ],
+    });
+    const recalc = () => {
+      const op = num($('#cl-op', m.el).value);
+      const ct = num($('#cl-ct', m.el).value);
+      const exp = Math.round((op + p.cash_ingresos - p.cash_egresos) * 100) / 100;
+      const diff = Math.round((ct - exp) * 100) / 100;
+      $('#cl-sum', m.el).innerHTML = `<div class="list" style="border:1px solid var(--border);border-radius:10px;background:var(--surface-2)">
+        <div class="li" style="padding:6px 12px"><span class="grow">Ingresos en efectivo (${fdate(p.date)})</span><span class="ok-t num">+ ${money(p.cash_ingresos)}</span></div>
+        <div class="li" style="padding:6px 12px"><span class="grow">Egresos en efectivo</span><span class="danger-t num">− ${money(p.cash_egresos)}</span></div>
+        <div class="li" style="padding:8px 12px"><b class="grow">Efectivo esperado en caja</b><b class="num" style="font-size:17px">${money(exp)}</b></div>
+        <div class="li" style="padding:8px 12px"><b class="grow">Diferencia (contado − esperado)</b>${diffBadge(diff)}</div>
+      </div>`;
+    };
+    $('#cl-op', m.el).oninput = recalc;
+    $('#cl-ct', m.el).oninput = recalc;
+    recalc();
+  };
+
   const load = async () => {
-    const c = await api.get('/cash' + qs({ from, to }));
-    $('#cb').innerHTML = `<div class="grid g3 mb"><div class="card stat"><div class="ic ok">${icon('up')}</div><div><div class="l">Ingresos</div><div class="v">${money(c.ingresos)}</div></div></div>
+    const [c, clData] = await Promise.all([
+      api.get('/cash' + qs({ from, to, limit, offset })),
+      api.get('/cash/closures' + qs({ date: fin && from === to ? from : todayISO(), ...(fin ? { from, to } : {}) })).catch(() => ({ preview: null, rows: [] })),
+    ]);
+    const todayClosed = clData.preview?.closed;
+    $('#cb').innerHTML = `${todayClosed ? `<div class="notice mb">${icon('check')}<div class="grow"><b>Caja cerrada (${fdate(todayClosed.date)})</b> · Contado: <b>${money(todayClosed.counted_cash)}</b> · Esperado: ${money(todayClosed.expected_cash)} · ${diffBadge(todayClosed.difference)}</div><a class="btn sm" target="_blank" href="/imprimir/arqueo/${todayClosed.id}">${icon('printer', 14)} Imprimir arqueo</a></div>` : ''}
+    <div class="grid g3 mb"><div class="card stat"><div class="ic ok">${icon('up')}</div><div><div class="l">Ingresos</div><div class="v">${money(c.ingresos)}</div></div></div>
       <div class="card stat"><div class="ic danger">${icon('down')}</div><div><div class="l">Egresos</div><div class="v">${money(c.egresos)}</div></div></div>
       <div class="card stat"><div class="ic">${icon('wallet')}</div><div><div class="l">Neto</div><div class="v ${c.neto >= 0 ? 'ok-t' : 'danger-t'}">${money(c.neto)}</div></div></div></div>
     <div class="split"><div class="card">${c.rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Fecha</th><th>Detalle</th><th>Categoría</th><th>Medio</th><th class="r">Monto</th><th></th></tr></thead><tbody>
       ${c.rows.map((m) => `<tr><td class="small">${from === to ? m.created_at.slice(11, 16) : fdatetime(m.created_at)}</td><td>${esc(m.description || '')}${m.order_code ? ` <a href="#/ordenes/${m.order_id}" class="small">${esc(m.order_code)}</a>` : ''}<div class="small muted">${esc(m.user_name || '')}</div></td><td>${esc(m.category || '')}${m.expense_kind ? ` <span class="small muted">(${esc(m.expense_kind)})</span>` : ''}</td><td>${esc(m.method || '')}</td>
-      <td class="r num bold ${m.type === 'ingreso' ? 'ok-t' : 'danger-t'}">${m.type === 'ingreso' ? '+' : '−'} ${money(m.amount)}</td><td>${fin && !m.sale_id && !m.purchase_id && !m.device_id && m.category !== 'Cobro cuenta corriente' ? `<button class="btn sm ghost icon" data-d="${m.id}">${icon('trash', 14)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('Sin movimientos en el período', 'wallet')}</div>
-      <div class="card"><div class="card-h"><h3>Por medio de pago</h3></div><div class="list">${Object.entries(c.byMethod).map(([k, v]) => `<div class="li"><div class="grow"><div class="t1">${esc(k)}</div><div class="t2">+${money(v.ingresos)} · −${money(v.egresos)}</div></div><b class="num">${money(v.ingresos - v.egresos)}</b></div>`).join('') || empty('—')}</div></div></div>`;
+      <td class="r num bold ${m.type === 'ingreso' ? 'ok-t' : 'danger-t'}">${m.type === 'ingreso' ? '+' : '−'} ${money(m.amount)}</td><td>${fin && !m.sale_id && !m.purchase_id && !m.device_id && m.category !== 'Cobro cuenta corriente' ? `<button class="btn sm ghost icon" data-d="${m.id}">${icon('trash', 14)}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('Sin movimientos en el período', 'wallet')}<div id="cpg"></div></div>
+      <div class="stack">
+        <div class="card"><div class="card-h"><h3>Por medio de pago</h3></div><div class="list">${Object.entries(c.byMethod).map(([k, v]) => `<div class="li"><div class="grow"><div class="t1">${esc(k)}</div><div class="t2">+${money(v.ingresos)} · −${money(v.egresos)}</div></div><b class="num">${money(v.ingresos - v.egresos)}</b></div>`).join('') || empty('—')}</div></div>
+        <div class="card"><div class="card-h"><h3>Cierres / Arqueos</h3></div><div class="list">${clData.rows.length ? clData.rows.map((x) => `<div class="li"><div class="grow"><div class="t1">${fdate(x.date)} · ${diffBadge(x.difference)}</div><div class="t2">Contado ${money(x.counted_cash)} (esp. ${money(x.expected_cash)})${x.user_name ? ' · ' + esc(x.user_name) : ''}${x.note ? ' · ' + esc(x.note) : ''}</div></div><a class="btn sm ghost icon" target="_blank" href="/imprimir/arqueo/${x.id}" title="Imprimir arqueo">${icon('printer', 14)}</a>${fin ? `<button class="btn sm ghost icon" data-dc="${x.id}" title="Eliminar cierre">${icon('trash', 14)}</button>` : ''}</div>`).join('') : empty('Todavía no hay cierres registrados', 'check')}</div></div>
+      </div></div>`;
+    pager($('#cpg'), { total: c.total ?? c.rows.length, offset, limit, label: 'movimientos', onChange: (o) => { offset = o; load(); } });
     $$('[data-d]').forEach((b) => b.onclick = async () => { if (await confirmBox('¿Borrar este movimiento de caja?', { ok: 'Borrar', danger: true })) { await api.del(`/cash/${b.dataset.d}`).catch(fail); load(); } });
+    $$('[data-dc]').forEach((b) => b.onclick = async () => { if (await confirmBox('¿Eliminar este cierre de caja? Vas a poder volver a hacer el arqueo de ese día.', { ok: 'Eliminar', danger: true })) { await api.del(`/cash/closures/${b.dataset.dc}`).catch(fail); toast('Cierre eliminado'); load(); } });
   };
   const form = (type) => modal({ title: type === 'ingreso' ? 'Nuevo ingreso' : 'Nuevo egreso / gasto', body: `<form class="fg c2" id="mf">
     <label class="f">Monto<input name="amount" data-num inputmode="decimal"></label><label class="f">Medio<select name="method">${opts(state.settings.payment_methods || [])}</select></label>
@@ -67,8 +139,9 @@ export async function cash(el, _, query) {
     ${type === 'egreso' ? `<label class="f">Tipo de gasto<select name="expense_kind">${opts([['variable', 'Variable'], ['fijo', 'Fijo (alquiler, sueldos…)']])}</select></label>` : '<div></div>'}
     <label class="f spanall">Detalle<input name="description" placeholder="${type === 'ingreso' ? 'Ej: aporte de capital' : 'Ej: pago de luz'}"></label></form>`,
   actions: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async (m) => { await api.post('/cash', { ...formData($('#mf', m)), type }); toast('Movimiento registrado'); load(); } }] });
+  $('#cl').onclick = () => openClosureModal().catch(fail);
   $('#in').onclick = () => form('ingreso'); $('#out').onclick = () => form('egreso'); $('#pr').onclick = () => window.print();
-  if (fin) { $('#f1').onchange = (e) => { from = e.target.value; load(); }; $('#f2').onchange = (e) => { to = e.target.value; load(); }; }
+  if (fin) { $('#f1').onchange = (e) => { from = e.target.value; offset = 0; load(); }; $('#f2').onchange = (e) => { to = e.target.value; offset = 0; load(); }; }
   await load();
 }
 
@@ -104,18 +177,20 @@ export async function reports(el, _, query) {
   const load = async () => {
     $('#rb').innerHTML = loading();
     const r = await api.get('/reports' + qs({ from, to }));
+    const cs = r.counterSales || r.sales;
+    const ds = r.deviceSales || { n: 0, total: 0 };
     const days = []; for (let d = from; d <= to && days.length < 400; d = addDays(d, 1)) days.push(d);
     const byDay = Object.fromEntries(r.daily.map((x) => [x.d, x]));
     const maxD = Math.max(1, ...r.daily.map((x) => Math.max(x.ingresos, x.egresos)));
     $('#rb').innerHTML = `<div class="grid g4 mb">
       <div class="card stat"><div class="ic ok">${icon('up')}</div><div><div class="l">Ingresos</div><div class="v">${money(r.cash.ingresos)}</div></div></div>
       <div class="card stat"><div class="ic danger">${icon('down')}</div><div><div class="l">Egresos</div><div class="v">${money(r.cash.egresos)}</div><div class="s">incluye compras de stock</div></div></div>
-      <div class="card stat"><div class="ic">${icon('chart')}</div><div><div class="l">Ganancia bruta</div><div class="v">${money(r.grossProfit)}</div><div class="s">ventas − costo de repuestos</div></div></div>
+      <div class="card stat"><div class="ic">${icon('chart')}</div><div><div class="l">Ganancia bruta</div><div class="v">${money(r.grossProfit)}</div><div class="s">reparaciones + ventas − costos</div></div></div>
       <div class="card stat"><div class="ic ${r.netProfit >= 0 ? 'ok' : 'danger'}">${icon('dollar')}</div><div><div class="l">Ganancia neta estimada</div><div class="v ${r.netProfit >= 0 ? 'ok-t' : 'danger-t'}">${money(r.netProfit)}</div><div class="s">bruta − gastos operativos (${money(r.expensesOp)})</div></div></div>
-      <div class="card stat"><div class="ic">${icon('wrench')}</div><div><div class="l">Órdenes ingresadas</div><div class="v">${r.created}</div></div></div>
-      <div class="card stat"><div class="ic ok">${icon('check')}</div><div><div class="l">Reparaciones entregadas</div><div class="v">${r.repairs.n}</div><div class="s">${money(r.repairs.total)} facturado</div></div></div>
-      <div class="card stat"><div class="ic">${icon('tag')}</div><div><div class="l">Ticket promedio</div><div class="v">${money(r.avgTicket)}</div></div></div>
-      <div class="card stat"><div class="ic">${icon('cart')}</div><div><div class="l">Ventas de mostrador</div><div class="v">${money(r.sales.total)}</div><div class="s">${r.sales.n} ventas</div></div></div></div>
+      <div class="card stat"><div class="ic">${icon('wrench')}</div><div><div class="l">Órdenes ingresadas</div><div class="v">${r.created}</div><div class="s">${r.repairs.n} entregadas · ${money(r.repairs.total)}</div></div></div>
+      <div class="card stat"><div class="ic">${icon('tag')}</div><div><div class="l">Ticket promedio reparación</div><div class="v">${money(r.avgTicket)}</div></div></div>
+      <div class="card stat"><div class="ic">${icon('cart')}</div><div><div class="l">Ventas de mostrador</div><div class="v">${money(cs.total)}</div><div class="s">${cs.n} venta(s) de accesorios/repuestos</div></div></div>
+      <a class="card stat" href="#/equipos?tab=reporte" style="color:inherit"><div class="ic">${icon('phone2')}</div><div><div class="l">Ventas de equipos</div><div class="v">${money(ds.total)}</div><div class="s">${ds.n} equipo(s) · ver detalle</div></div></a></div>
     <div class="card mb"><div class="card-h"><h3>Ingresos y egresos por día</h3><span class="small muted"><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--primary-2)"></span> ingresos &nbsp;<span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--surface-3)"></span> egresos</span></div><div class="card-b">
       <div class="bars">${days.map((d) => { const x = byDay[d] || { ingresos: 0, egresos: 0 }; return `<div class="b" title="${fdate(d)} · +${money(x.ingresos)} / −${money(x.egresos)}"><div style="display:flex;gap:1px;align-items:flex-end;width:100%;height:100%"><i style="height:${(x.ingresos / maxD) * 100}%"></i><i class="e" style="height:${(x.egresos / maxD) * 100}%"></i></div></div>`; }).join('')}</div>
       <div class="row between small muted mt-s"><span>${fdate(from)}</span><span>${fdate(to)}</span></div></div></div>

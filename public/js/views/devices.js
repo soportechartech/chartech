@@ -1,5 +1,5 @@
 // Equipos en venta: listado, ficha, ingreso, libro de costos, fotos, reservas, venta y reporte.
-import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, copyText, resizeImage, lightbox, customerPicker, sellerPicker, quickSeller } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, money, num, fdate, fdatetime, todayISO, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, copyText, resizeImage, lightbox, customerPicker, sellerPicker, quickSeller } from '../lib.js';
 import { productSearch } from './widgets.js';
 import { openCamera, camButton } from '../scan.js';
 import { attachDevicePicker, quickChips, deviceQuick } from '../device-picker.js';
@@ -109,7 +109,7 @@ export async function detail(el, [id]) {
   el.innerHTML = pageHead(title(d), `${d.code} · ${(TYPES.find((t) => t[0] === d.type) || [, ''])[1]} ${(CONDS.find((c) => c[0] === d.condition) || [, ''])[1].toLowerCase()}`, `
     ${d.published && ['disponible', 'reservado'].includes(d.status) ? `<button class="btn" id="wa">${icon('whatsapp')} Compartir</button><button class="btn" id="cp">${icon('link')} Link</button>` : ''}
     ${d.status === 'vendido' ? `<a class="btn" href="/imprimir/equipo/${d.id}" target="_blank">${icon('print')} Comprobante</a>` : ''}
-    <a class="btn" href="/api/barcode.svg?text=${encodeURIComponent(d.code)}&h=40" target="_blank">${icon('barcode')} Código</a>
+    <a class="btn" href="/imprimir/etiqueta/equipo/${d.id}" target="_blank">${icon('barcode')} Etiqueta</a>
     ${edit && d.status !== 'vendido' ? `<button class="btn" id="ed">${icon('edit')} Editar</button>` : ''}
     ${sell && d.status === 'disponible' ? `<button class="btn" id="rs">${icon('calendar')} Reservar</button>` : ''}
     ${sell && ['disponible', 'reservado'].includes(d.status) ? `<button class="btn primary" id="sl">${icon('cart')} Vender</button>` : ''}`, '#/equipos') + `
@@ -124,9 +124,9 @@ export async function detail(el, [id]) {
     <div class="card"><div class="card-b"><div class="row between"><span class="muted">${d.status === 'vendido' ? 'Vendido en' : 'Precio'}</span><b style="font-size:26px">${money(d.status === 'vendido' ? d.sold_price : d.price)}</b></div>
       ${costs() ? `<div class="row between mt-s"><span class="muted">Costo total</span><b>${money(d.total_cost)}</b></div><div class="row between"><span class="muted">Ganancia${d.fee_absorbed ? ' (con comisión absorbida)' : ''}</span><b class="${d.profit < 0 ? 'danger-t' : 'ok-t'}">${money(d.profit)}${d.margin != null ? ` · ${d.margin}%` : ''}</b></div>${d.pending_costs ? `<div class="small danger-t mt-s">${d.pending_costs} trabajo(s) cargados sin importe: valorizalos para ver la ganancia real.</div>` : ''}` : ''}
       ${d.status === 'vendido' ? `<div class="small mt-s">Cliente: <b>${esc(d.customer_name || '')}</b> · ${fdate(d.sold_at)} · garantía hasta <b>${fdate(d.warranty_until)}</b></div>` : `<div class="small muted mt-s">${d.days_in_stock} días en stock</div>`}
-      ${d.reservation ? `<div class="card mt-s" style="padding:10px;background:var(--surface-2)"><b>Reservado por ${esc(d.reservation.customer_name)}</b><div class="small">Seña ${money(d.reservation.deposit)} (${esc(d.reservation.method || '')}) · vence ${fdate(d.reservation.expires_at)}${d.reservation.expires_at < new Date().toISOString().slice(0, 10) ? ' · <span class="danger-t">vencida</span>' : ''}</div>${sell ? '<button class="btn sm mt-s" id="rc">Cancelar reserva</button>' : ''}</div>` : ''}
-      ${edit && !['vendido', 'reservado'].includes(d.status) ? `<div class="row wrap mt" style="gap:6px">${d.status !== 'disponible' ? '<button class="btn sm" data-st="disponible">Marcar disponible</button>' : '<button class="btn sm" data-st="preparacion">Volver a preparación</button>'}${d.status !== 'baja' ? '<button class="btn sm ghost danger" data-st="baja">Dar de baja</button>' : ''}</div>` : ''}</div></div>
-    <div class="card"><div class="card-h"><h3>${costs() ? 'Libro de costos' : 'Trabajos y repuestos'}</h3>${prep && d.status !== 'vendido' ? `<button class="btn sm" id="addc">${icon('plus', 14)} Agregar</button>` : ''}</div>
+      ${d.reservation ? `<div class="card mt-s" style="padding:10px;background:var(--surface-2)"><b>Reservado por ${esc(d.reservation.customer_name)}</b><div class="small">Seña ${money(d.reservation.deposit)} (${esc(d.reservation.method || '')}) · vence ${fdate(d.reservation.expires_at)}${d.reservation.expires_at < todayISO() ? ' · <span class="danger-t">vencida</span>' : ''}</div>${sell ? '<button class="btn sm mt-s" id="rc">Cancelar reserva</button>' : ''}</div>` : ''}
+      ${edit && !['vendido', 'reservado'].includes(d.status) ? `<div class="row wrap mt" style="gap:6px">${d.status !== 'disponible' ? '<button class="btn sm" data-st="disponible">Marcar disponible</button>' : '<button class="btn sm" data-st="preparacion">Volver a preparación</button>'}${d.status !== 'baja' ? '<button class="btn sm ghost danger" data-st="baja">Dar de baja</button>' : ''}<button class="btn sm ghost danger" id="deldev" title="Eliminar equipo cargado por error">${icon('trash', 13)} Eliminar</button></div>` : ''}</div></div>
+    <div class="card"><div class="card-h"><h3>${costs() ? 'Libro de costos' : 'Trabajos y repuestos'}</h3><div class="row" style="gap:6px">${edit && d.status !== 'vendido' ? `<button class="btn sm ghost" id="fixp" title="Corregir costo de compra">${icon('edit', 14)} Compra</button>` : ''}${prep && d.status !== 'vendido' ? `<button class="btn sm" id="addc">${icon('plus', 14)} Agregar</button>` : ''}</div></div>
       <div class="list">${d.costs.map((c) => `<div class="li" style="padding:9px 14px;${c.voided_at ? 'opacity:.5;text-decoration:line-through' : ''}"><div class="grow"><div class="t1" style="font-size:13px">${esc(KIND[c.kind] || c.kind)}: ${esc(c.description || c.product_name || '')}${c.qty ? ` ×${c.qty}` : ''}</div><div class="small muted">${fdatetime(c.created_at)}${c.user_name ? ' · ' + esc(c.user_name) : ''}${c.voided_at ? ' · anulado' + (c.void_reason ? ': ' + esc(c.void_reason) : '') : ''}</div></div>
         ${costs() ? `<b>${c.cost == null ? '<span class="danger-t">sin importe</span>' : money(c.cost)}</b>${!c.voided_at ? `${c.cost == null || (c.kind !== 'repuesto' && !c.product_id) ? `<button class="btn sm ghost icon" data-val="${c.id}" title="Poner importe">${icon('edit', 13)}</button>` : ''}<button class="btn sm ghost icon" data-void="${c.id}" title="Anular">${icon('x', 13)}</button>` : ''}` : ''}</div>`).join('') || '<div class="empty small">Sin registros</div>'}</div></div>
   </div></div>`;
@@ -136,6 +136,17 @@ export async function detail(el, [id]) {
   on('#wa', () => window.open(`https://wa.me/?text=${encodeURIComponent(waText())}`, '_blank'));
   on('#cp', () => copyText(link));
   on('#ed', () => deviceForm(d, reload));
+  on('#deldev', async () => {
+    if (!await confirmBox(`¿Eliminar el equipo ${esc(d.code)}? Solo se permite si no fue vendido ni tiene gastos activos en caja o stock.`, { ok: 'Eliminar', danger: true })) return;
+    try { await api.del(`/devices/${d.id}`); toast('Equipo eliminado'); location.hash = '#/equipos'; } catch (e) { fail(e); }
+  });
+  on('#fixp', () => modal({
+    title: 'Corregir costo de compra',
+    body: `<form class="fg" id="fpf"><label class="f">Nuevo importe de compra<input name="amount" data-num inputmode="decimal" value="${d.purchase_cost || ''}" autofocus></label>
+      <label class="f">Motivo / detalle<input name="description" placeholder="Ej: ajuste precio acordado"></label></form>
+      <p class="small muted mt-s">Anula el costo de compra anterior y registra el nuevo (si la compra salió de caja, anulala primero desde el libro de costos).</p>`,
+    actions: [{ label: 'Cancelar' }, { label: 'Guardar', cls: 'primary', onClick: async (m) => { const b = formData($('#fpf', m)); await api.post(`/devices/${d.id}/purchase`, b); toast('Costo de compra actualizado'); reload(); } }],
+  }));
   $$('[data-lb]', el).forEach((i) => i.onclick = () => lightbox('/uploads/' + i.dataset.lb));
   $$('[data-st]', el).forEach((b) => b.onclick = async () => { if (b.dataset.st === 'baja' && !await confirmBox('¿Dar de baja este equipo? (no se borra)', { danger: true })) return; await api.post(`/devices/${d.id}/status`, { status: b.dataset.st }).catch(fail); reload(); });
   $$('[data-first]', el).forEach((b) => b.onclick = async () => { await api.post(`/devices/${d.id}/photos/${b.dataset.first}/first`); reload(); });
@@ -213,7 +224,7 @@ function sellForm(d, fees, done) {
 
 // ---------- Reporte (solo administrador) ----------
 async function report(box) {
-  const today = new Date().toISOString().slice(0, 10); const from0 = today.slice(0, 8) + '01';
+  const today = todayISO(); const from0 = today.slice(0, 8) + '01';
   box.innerHTML = `<div class="card mb"><div class="card-b row wrap" style="gap:8px"><label class="f">Desde<input type="date" id="f1" value="${from0}"></label><label class="f">Hasta<input type="date" id="f2" value="${today}"></label><button class="btn" id="go" style="align-self:end">Ver</button></div></div><div id="rp">${loading()}</div>`;
   const load = async () => {
     const r = await api.get('/devices/report' + qs({ from: $('#f1').value, to: $('#f2').value }));
@@ -232,8 +243,8 @@ export async function sellers(el) {
     <div class="card"><div class="card-h"><div class="search" style="max-width:340px">${icon('search')}<input id="q" placeholder="Nombre, DNI o teléfono…"></div></div><div id="sl">${loading()}</div></div>`;
   const load = async () => {
     const list = await api.get('/sellers' + qs({ q: $('#q').value.trim() }));
-    $('#sl').innerHTML = list.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Nombre</th><th>DNI</th><th>Teléfono</th><th class="r">Equipos comprados</th></tr></thead><tbody>
-      ${list.map((x) => `<tr data-id="${x.id}" style="cursor:pointer"><td><b>${esc(x.name)}</b></td><td>${esc(x.dni || '—')}</td><td>${esc(x.phone || '—')}</td><td class="r">${x.devices_count}</td></tr>`).join('')}</tbody></table></div>` : empty('Todavía no hay vendedores. Se agregan solos cuando ingresás un equipo comprado a un particular.', 'users');
+    $('#sl').innerHTML = list.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Nombre</th><th>DNI</th><th>Teléfono</th><th class="r">Equipos comprados</th></tr></thead><tbody>
+      ${list.map((x) => `<tr class="click" data-id="${x.id}"><td><b>${esc(x.name)}</b></td><td>${esc(x.dni || '—')}</td><td>${esc(x.phone || '—')}</td><td class="r">${x.devices_count}</td></tr>`).join('')}</tbody></table></div>` : empty('Todavía no hay vendedores. Se agregan solos cuando ingresás un equipo comprado a un particular.', 'users');
     $$('tr[data-id]', el).forEach((tr) => tr.onclick = () => detail(tr.dataset.id));
   };
   const detail = async (id) => {
