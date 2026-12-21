@@ -1,35 +1,121 @@
-// Caja, agenda, garantías, panel, reportes, notificaciones, búsqueda, configuración, usuarios, respaldos
-import { Router } from 'express';
+// Caja, arqueos, agenda, garantías, panel, reportes, notificaciones, búsqueda, configuración, usuarios, respaldos
+import express, { Router } from 'express';
 import { encrypt } from '../ai/secret.js';
 import { detectProvider } from '../ai/llm.js';
 import { PROVIDERS } from '../ai/providers.js';
+import { TYPES as DEVICE_CATALOG_TYPES } from '../data/catalogo-equipos.js';
 import { q, tx } from '../db.js';
 import { h, bad, num, str, getSettings, setSetting, waLink, fill, firstName, fdate } from '../util.js';
 import { perm, can, hashPw, ROLES } from '../auth.js';
 import { ORDER_SELECT, withBalance } from '../orders-core.js';
 import { sendMail, emailConfigured, smtpFromEnv } from '../mailer.js';
+import { backupNow, listBackups, backupPath, restoreBackup } from '../backup.js';
 
 const PROVIDER_IDS = Object.keys(PROVIDERS);
-import { backupNow, listBackups, backupPath } from '../backup.js';
-
-export const r = Router();
+const DEVICE_TYPE_IDS = DEVICE_CATALOG_TYPES.map(([id]) => id);
+const r = Router();
+export { r };
 const today = () => q.get("SELECT date('now','localtime') d").d;
+const round2 = (n) => Math.round(num(n) * 100) / 100;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-// ---------- Caja ----------
+// ---------- Caja y arqueos ----------
+function cashDaySummary(date) {
+  const rows = q.all('SELECT type, COALESCE(method, \'Efectivo\') method, amount FROM cash_movements WHERE date(created_at)=?', date);
+  const byMethod = {};
+  let cashIn = 0, cashOut = 0;
+  for (const m of rows) {
+    const k = m.method || 'Efectivo';
+    byMethod[k] ||= { ingresos: 0, egresos: 0 };
+    if (m.type === 'ingreso') {
+      byMethod[k].ingresos = round2(byMethod[k].ingresos + m.amount);
+      if (k === 'Efectivo') cashIn = round2(cashIn + m.amount);
+    } else {
+      byMethod[k].egresos = round2(byMethod[k].egresos + m.amount);
+      if (k === 'Efectivo') cashOut = round2(cashOut + m.amount);
+    }
+  }
+  return { cash_ingresos: cashIn, cash_egresos: cashOut, by_method: byMethod };
+}
+
 r.get('/cash', perm('cash'), h((req) => {
   let from = req.query.from || today(); let to = req.query.to || today();
   if (!can(req.user, 'finance')) { from = today(); to = today(); }
-  const rows = q.all(`SELECT m.*, u.name user_name, o.code order_code FROM cash_movements m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN orders o ON o.id=m.order_id
+  const allRows = q.all(`SELECT m.*, u.name user_name, o.code order_code FROM cash_movements m LEFT JOIN users u ON u.id=m.user_id LEFT JOIN orders o ON o.id=m.order_id
     WHERE date(m.created_at) BETWEEN ? AND ? ORDER BY m.id DESC`, from, to);
   const byMethod = {};
   let ingresos = 0, egresos = 0;
-  for (const m of rows) {
+  for (const m of allRows) {
     const k = m.method || 'Efectivo';
     byMethod[k] = byMethod[k] || { ingresos: 0, egresos: 0 };
     if (m.type === 'ingreso') { ingresos += m.amount; byMethod[k].ingresos += m.amount; } else { egresos += m.amount; byMethod[k].egresos += m.amount; }
   }
-  return { from, to, rows, ingresos, egresos, neto: ingresos - egresos, byMethod };
+  const total = allRows.length;
+  const lim = req.query.limit ? Math.min(Math.max(Number(req.query.limit) || 100, 1), 2000) : null;
+  const off = Math.max(Number(req.query.offset) || 0, 0);
+  const rows = lim ? allRows.slice(off, off + lim) : allRows;
+  return { from, to, rows, total, ...(lim ? { limit: lim, offset: off } : {}), ingresos, egresos, neto: ingresos - egresos, byMethod };
 }));
+
+r.get('/cash/closures', perm('cash'), h((req) => {
+  const fin = can(req.user, 'finance');
+  const date = fin && ISO_DATE_RE.test(String(req.query.date || '')) ? String(req.query.date) : today();
+  const sum = cashDaySummary(date);
+  const prev = q.get('SELECT counted_cash, date FROM cash_closures WHERE date < ? ORDER BY date DESC, id DESC LIMIT 1', date);
+  const closed = q.get('SELECT c.*, u.name user_name FROM cash_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.date=? ORDER BY c.id DESC LIMIT 1', date);
+  if (closed) { try { closed.by_method = JSON.parse(closed.by_method || '{}'); } catch { closed.by_method = {}; } }
+  const opening = prev ? prev.counted_cash : 0;
+  const preview = {
+    date,
+    opening_balance: opening,
+    prev_closure_date: prev?.date || null,
+    cash_ingresos: sum.cash_ingresos,
+    cash_egresos: sum.cash_egresos,
+    expected_cash: round2(opening + sum.cash_ingresos - sum.cash_egresos),
+    by_method: sum.by_method,
+    closed: closed || null,
+  };
+  let rows;
+  if (fin) {
+    const from = ISO_DATE_RE.test(String(req.query.from || '')) ? req.query.from : '0000-01-01';
+    const to = ISO_DATE_RE.test(String(req.query.to || '')) ? req.query.to : '9999-12-31';
+    rows = q.all('SELECT c.*, u.name user_name FROM cash_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.date BETWEEN ? AND ? ORDER BY c.date DESC, c.id DESC LIMIT 100', from, to);
+  } else {
+    rows = q.all("SELECT c.*, u.name user_name FROM cash_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.date >= date('now','localtime','-7 days') ORDER BY c.date DESC, c.id DESC LIMIT 10");
+  }
+  for (const x of rows) { try { x.by_method = JSON.parse(x.by_method || '{}'); } catch { x.by_method = {}; } }
+  return { preview, rows };
+}));
+
+r.post('/cash/closures', perm('cash'), h((req) => {
+  const b = req.body || {};
+  const t = today();
+  const date = can(req.user, 'finance') && ISO_DATE_RE.test(String(b.date || '')) ? String(b.date) : t;
+  if (date > t) throw bad('No se puede cerrar una caja con fecha futura');
+  const existing = q.get('SELECT id FROM cash_closures WHERE date=?', date);
+  if (existing) throw bad(`Ya existe un cierre de caja para el ${fdate(date)}. Si necesitás rehacerlo, eliminalo primero.`);
+  const opening = round2(b.opening_balance);
+  const counted = round2(b.counted_cash);
+  if (opening < 0) throw bad('El saldo inicial no puede ser negativo');
+  if (counted < 0) throw bad('El efectivo contado no puede ser negativo');
+  const sum = cashDaySummary(date);
+  const expected = round2(opening + sum.cash_ingresos - sum.cash_egresos);
+  const diff = round2(counted - expected);
+  const id = q.run(`INSERT INTO cash_closures(date,opening_balance,cash_ingresos,cash_egresos,expected_cash,counted_cash,difference,by_method,note,closed_by)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`,
+    date, opening, sum.cash_ingresos, sum.cash_egresos, expected, counted, diff, JSON.stringify(sum.by_method), str(b.note), req.user.id).lastInsertRowid;
+  const row = q.get('SELECT c.*, u.name user_name FROM cash_closures c LEFT JOIN users u ON u.id=c.closed_by WHERE c.id=?', id);
+  try { row.by_method = JSON.parse(row.by_method || '{}'); } catch { row.by_method = {}; }
+  return row;
+}));
+
+r.delete('/cash/closures/:id', perm('finance'), h((req) => {
+  const row = q.get('SELECT id FROM cash_closures WHERE id=?', req.params.id);
+  if (!row) throw bad('Cierre de caja no encontrado');
+  q.run('DELETE FROM cash_closures WHERE id=?', row.id);
+  return { ok: true };
+}));
+
 const EXPENSE_KINDS = ['variable', 'fijo'];
 const APPT_STATUSES = ['pendiente', 'confirmado', 'cumplido', 'cancelado'];
 const STATUS_KINDS = ['open', 'budget', 'waiting', 'repair', 'ready', 'delivered', 'cancelled'];
@@ -122,7 +208,7 @@ r.get('/dashboard', h((req) => {
   if (can(req.user, 'finance')) {
     out.month = q.get("SELECT COALESCE(SUM(CASE WHEN type='ingreso' THEN amount ELSE 0 END),0) ingresos, COALESCE(SUM(CASE WHEN type='egreso' THEN amount ELSE 0 END),0) egresos FROM cash_movements WHERE strftime('%Y-%m',created_at)=strftime('%Y-%m','now','localtime')");
     out.receivable = q.get("SELECT COALESCE(SUM(CASE WHEN type='cargo' THEN amount ELSE -amount END),0) v FROM account_movements").v;
-    out.deliveredMonth = q.get("SELECT COUNT(*) n FROM orders WHERE delivered_at IS NOT NULL AND warranty_until IS NOT NULL AND strftime('%Y-%m',delivered_at)=strftime('%Y-%m','now','localtime')").n;
+    out.deliveredMonth = q.get("SELECT COUNT(*) n FROM orders o JOIN statuses s ON s.id=o.status_id WHERE s.kind='delivered' AND o.delivered_at IS NOT NULL AND strftime('%Y-%m',o.delivered_at)=strftime('%Y-%m','now','localtime')").n;
   }
   return out;
 }));
@@ -137,6 +223,10 @@ export function computeReport(from, to) {
     FROM orders o JOIN statuses s ON s.id=o.status_id WHERE s.kind='delivered' AND date(o.delivered_at) BETWEEN ? AND ?`, from, to);
   const repairs = delivered.reduce((a, o) => ({ n: a.n + 1, total: a.total + o.total, cost: a.cost + o.cost }), { n: 0, total: 0, cost: 0 });
   const salesTot = R('SELECT COUNT(*) n, COALESCE(SUM(s.total),0) total, COALESCE(SUM((SELECT SUM(qty*unit_cost) FROM sale_items WHERE sale_id=s.id)),0) cost FROM sales s WHERE date(s.created_at) BETWEEN ? AND ?');
+  const counterSales = R(`SELECT COUNT(*) n, COALESCE(SUM(s.total),0) total, COALESCE(SUM((SELECT SUM(qty*unit_cost) FROM sale_items WHERE sale_id=s.id)),0) cost
+    FROM sales s WHERE date(s.created_at) BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id=s.id AND si.device_id IS NOT NULL)`);
+  const deviceSales = R(`SELECT COUNT(*) n, COALESCE(SUM(s.total),0) total, COALESCE(SUM((SELECT SUM(qty*unit_cost) FROM sale_items WHERE sale_id=s.id)),0) cost
+    FROM sales s WHERE date(s.created_at) BETWEEN ? AND ? AND EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id=s.id AND si.device_id IS NOT NULL)`);
   // Excluye compras de stock/equipos (cuyo costo ya se resta al venderse) y devoluciones de señas; conserva comisiones de cobro.
   const expensesOp = R(`SELECT COALESCE(SUM(amount),0) v FROM cash_movements
     WHERE type='egreso' AND purchase_id IS NULL
@@ -150,19 +240,36 @@ export function computeReport(from, to) {
   const topServices = q.all(`SELECT i.description k, COUNT(*) n, SUM(i.qty*i.unit_price) v FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN statuses s ON s.id=o.status_id
     WHERE i.kind='servicio' AND COALESCE(s.kind,'')<>'cancelled' AND date(o.created_at) BETWEEN ? AND ? GROUP BY i.description ORDER BY n DESC LIMIT 10`, from, to);
   const topProducts = q.all(`SELECT si.description k, SUM(si.qty) n, SUM(si.qty*si.unit_price) v FROM sale_items si JOIN sales s ON s.id=si.sale_id
-    WHERE date(s.created_at) BETWEEN ? AND ? GROUP BY si.description ORDER BY n DESC LIMIT 10`, from, to);
+    WHERE si.device_id IS NULL AND date(s.created_at) BETWEEN ? AND ? GROUP BY si.description ORDER BY n DESC LIMIT 10`, from, to);
   const byTech = q.all(`SELECT COALESCE(u.name,'Sin asignar') k, COUNT(*) n, SUM(COALESCE((SELECT SUM(qty*unit_price) FROM order_items WHERE order_id=o.id),0)) v
     FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN users u ON u.id=o.technician_id WHERE s.kind='delivered' AND date(o.delivered_at) BETWEEN ? AND ? GROUP BY k ORDER BY n DESC`, from, to);
   const created = R('SELECT COUNT(*) n FROM orders WHERE date(created_at) BETWEEN ? AND ?').n;
   const topBrands = q.all("SELECT COALESCE(brand,'—') k, COUNT(*) n FROM orders WHERE date(created_at) BETWEEN ? AND ? GROUP BY k ORDER BY n DESC LIMIT 8", from, to);
   const grossProfit = (repairs.total - repairs.cost) + (salesTot.total - salesTot.cost);
-  return { from, to, cash, repairs, sales: salesTot, expensesOp, grossProfit, netProfit: grossProfit - expensesOp, daily, byMethod, incomeByCat, expByCat, topServices, topProducts, byTech, created, topBrands,
-    avgTicket: repairs.n ? repairs.total / repairs.n : 0 };
+  return {
+    from, to, cash, repairs, sales: salesTot, counterSales, deviceSales, expensesOp, grossProfit, netProfit: grossProfit - expensesOp,
+    daily, byMethod, incomeByCat, expByCat, topServices, topProducts, byTech, created, topBrands,
+    avgTicket: repairs.n ? repairs.total / repairs.n : 0,
+  };
 }
 
-// ---------- Notificaciones y búsqueda ----------
-r.get('/notifications', h(() => ({ unread: q.get('SELECT COUNT(*) n FROM notifications WHERE read=0').n, items: q.all('SELECT * FROM notifications ORDER BY id DESC LIMIT 20') })));
-r.post('/notifications/read', h(() => { q.run('UPDATE notifications SET read=1 WHERE read=0'); return { ok: true }; }));
+// ---------- Notificaciones (lectura individual por usuario) y búsqueda ----------
+r.get('/notifications', h((req) => {
+  const uid = req.user.id;
+  const items = q.all(`SELECT n.id, n.message, n.link, n.created_at,
+    CASE WHEN n.read=1 OR nr.user_id IS NOT NULL THEN 1 ELSE 0 END AS read
+    FROM notifications n LEFT JOIN notification_reads nr ON nr.notification_id=n.id AND nr.user_id=?
+    ORDER BY n.id DESC LIMIT 20`, uid);
+  const unread = q.get(`SELECT COUNT(*) n FROM notifications n LEFT JOIN notification_reads nr ON nr.notification_id=n.id AND nr.user_id=?
+    WHERE n.read=0 AND nr.user_id IS NULL`, uid).n;
+  return { unread, items };
+}));
+r.post('/notifications/read', h((req) => {
+  const uid = req.user.id;
+  q.run(`INSERT OR IGNORE INTO notification_reads(notification_id, user_id)
+    SELECT id, ? FROM notifications WHERE read=0`, uid);
+  return { ok: true };
+}));
 r.get('/search', h((req) => {
   const s = `%${req.query.q || ''}%`;
   if (!req.query.q || String(req.query.q).length < 2) return { orders: [], customers: [], products: [], devices: [] };
@@ -174,12 +281,41 @@ r.get('/search', h((req) => {
   };
 }));
 
-// ---------- Configuración ----------
-r.get('/settings', perm('settings'), h(() => { const s = getSettings(); s.smtp_pass = s.smtp_pass ? '••••••••' : ''; s.ai_api_key = s.ai_api_key ? '••••••••' : ''; s.ai_key_env = !!(process.env.AI_API_KEY || process.env.GEMINI_API_KEY); s.smtp_env = smtpFromEnv(); s.email_ok = emailConfigured(); return s; }));
+// ---------- Configuración (allowlist y validación por tipo) ----------
+const STR_SETTINGS = new Set([
+  'business_name', 'business_tagline', 'phone', 'whatsapp', 'email', 'address', 'instagram', 'cuit', 'hours', 'public_url', 'wa_country',
+  'order_terms', 'device_terms', 'tpl_budget', 'tpl_quote', 'tpl_appointment', 'email_footer',
+  'ai_model', 'ai_fallback_model', 'ai_instructions', 'smtp_host', 'smtp_user', 'smtp_from',
+]);
+const NUM_SETTINGS = new Set([
+  'default_warranty_days', 'budget_validity_days', 'labor_pct', 'shipping_cost', 'price_round_step',
+  'device_warranty_new', 'device_warranty_used', 'device_stale_days', 'reservation_days', 'smtp_port', 'ai_daily_limit',
+]);
+const BOOL_SETTINGS = new Set(['smtp_secure', 'ai_enabled', 'ai_photos']);
+const LIST_SETTINGS = new Set([
+  'checklist_items', 'checklist_items_tablet', 'checklist_items_notebook', 'checklist_items_pc', 'checklist_items_otro',
+  'payment_methods', 'income_categories', 'expense_categories', 'part_categories', 'accessory_categories', 'variants',
+  'ai_roles', 'quick_colors', 'quick_storage', 'quick_ram',
+  ...DEVICE_TYPE_IDS.flatMap((t) => [`quick_problems_${t}`, `quick_accessories_${t}`]),
+]);
+const ENUM_SETTINGS = {
+  ticket_width: ['80mm', '58mm'],
+  label_size: ['50x25', '60x40'],
+};
+
+r.get('/settings', perm('settings'), h(() => {
+  const s = getSettings();
+  s.smtp_pass = s.smtp_pass ? '••••••••' : '';
+  s.ai_api_key = s.ai_api_key ? '••••••••' : '';
+  s.ai_key_env = !!(process.env.AI_API_KEY || process.env.GEMINI_API_KEY);
+  s.smtp_env = smtpFromEnv();
+  s.email_ok = emailConfigured();
+  return s;
+}));
 r.put('/settings', perm('settings'), h((req) => {
   const b = req.body || {};
   for (const [k, v] of Object.entries(b)) {
-    if (['smtp_pass', 'ai_api_key'].includes(k) && (v === '••••••••')) continue;
+    if (['smtp_pass', 'ai_api_key'].includes(k) && v === '••••••••') continue;
     if (['email_ok', 'ai_key_env', 'smtp_env'].includes(k)) continue;
     if (k === 'ai_api_key') {
       const key = String(v || '').trim();
@@ -188,8 +324,63 @@ r.put('/settings', perm('settings'), h((req) => {
       if (key && !b.ai_provider) { const p = detectProvider(key); if (p) setSetting('ai_provider', p); }
       continue;
     }
-    if (k === 'ai_provider' && !PROVIDER_IDS.includes(v)) continue;
-    setSetting(k, v);
+    if (k === 'smtp_pass') {
+      const pass = String(v || '').trim();
+      setSetting(k, pass ? encrypt(pass) : '');
+      continue;
+    }
+    if (k === 'ai_provider') {
+      if (!PROVIDER_IDS.includes(v)) throw bad('Proveedor de IA inválido');
+      setSetting(k, v);
+      continue;
+    }
+    if (k === 'ai_model_caps') {
+      if (v === null || v === '') { setSetting(k, null); continue; }
+      if (typeof v !== 'object' || Array.isArray(v)) throw bad('ai_model_caps inválido');
+      setSetting(k, { model: String(v.model || '').slice(0, 160), vision: !!v.vision, tools: !!v.tools });
+      continue;
+    }
+    if (k === 'payment_fees') {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw bad('payment_fees debe ser un objeto');
+      const clean = {};
+      for (const [m, pct] of Object.entries(v)) {
+        const name = String(m || '').trim().slice(0, 80);
+        if (!name) continue;
+        const n = round2(pct);
+        if (n < 0 || n > 50) throw bad(`El recargo de "${name}" debe estar entre 0% y 50%`);
+        if (n > 0) clean[name] = n;
+      }
+      setSetting(k, clean);
+      continue;
+    }
+    if (ENUM_SETTINGS[k]) {
+      if (!ENUM_SETTINGS[k].includes(v)) throw bad(`Valor inválido para ${k}`);
+      setSetting(k, v);
+      continue;
+    }
+    if (STR_SETTINGS.has(k)) {
+      if (v !== null && v !== undefined && typeof v !== 'string') throw bad(`${k} debe ser texto`);
+      setSetting(k, String(v ?? '').slice(0, 8000));
+      continue;
+    }
+    if (NUM_SETTINGS.has(k)) {
+      const n = num(v, Number.NaN);
+      if (!Number.isFinite(n) || n < 0) throw bad(`${k} debe ser un número mayor o igual a 0`);
+      setSetting(k, n);
+      continue;
+    }
+    if (BOOL_SETTINGS.has(k)) {
+      setSetting(k, Boolean(v));
+      continue;
+    }
+    if (LIST_SETTINGS.has(k)) {
+      if (!Array.isArray(v)) throw bad(`${k} debe ser una lista`);
+      const list = v.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 200);
+      if (k === 'ai_roles') setSetting(k, list.filter((x) => ['tecnico', 'mostrador'].includes(x)));
+      else setSetting(k, list);
+      continue;
+    }
+    // Claves desconocidas o internas (como device_catalog_version) se ignoran
   }
   return { ok: true };
 }));
@@ -251,9 +442,18 @@ r.put('/users/:id', perm('users'), h((req) => {
   return { ok: true };
 }));
 
-// ---------- Respaldos ----------
+// ---------- Respaldos (DB, completo ZIP con fotos, y restauración en 1 clic) ----------
 r.get('/backups', perm('settings'), h(() => listBackups()));
-r.post('/backups', perm('settings'), h(() => ({ name: backupNow() })));
+r.post('/backups', perm('settings'), h((req) => ({ name: backupNow({ full: !!req.body?.full }) })));
+r.post('/backups/restore', perm('settings'), h((req) => {
+  const name = str(req.body?.name);
+  if (!name) throw bad('Indicá el respaldo a restaurar');
+  try { return restoreBackup({ filename: name }); } catch (e) { throw bad(e.message); }
+}));
+r.post('/backups/restore-upload', perm('settings'), express.raw({ type: 'application/octet-stream', limit: '150mb' }), h((req) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw bad('Subí un archivo .db o .zip de CharTech');
+  try { return restoreBackup({ buffer: req.body }); } catch (e) { throw bad(e.message); }
+}));
 r.get('/backups/:name', perm('settings'), (req, res) => {
   const f = backupPath(req.params.name);
   if (!f) return res.status(404).json({ error: 'Respaldo no encontrado' });

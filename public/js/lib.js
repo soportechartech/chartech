@@ -129,6 +129,7 @@ const I = {
   sparkle: '<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.14-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5a2 2 0 0 0 1.44 1.44l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4M22 5h-4M4 17v2M5 18H3"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
   package_in: '<path d="M12 3v12M8 11l4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
 };
 export const icon = (n, size) => `<svg class="i" viewBox="0 0 24 24"${size ? ` style="width:${size}px;height:${size}px"` : ''}>${I[n] || I.box}</svg>`;
 
@@ -143,13 +144,20 @@ export function toast(msg, type = 'ok') {
 export const fail = (e) => toast(e?.message || String(e), 'err');
 
 // ---------- Modales ----------
-export function modal({ title, body = '', size = '', actions = [], onMount, dismiss = true }) {
+export function modal({ title, body = '', size = '', actions = [], onMount, onClose, dismiss = true }) {
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal ${size}"><div class="modal-h"><h3>${title}</h3><button class="btn ghost icon" data-x>${icon('x')}</button></div>
     <div class="modal-b">${body}</div>${actions.length ? `<div class="modal-f">${actions.map((a, i) => `<button class="btn ${a.cls || ''}" data-a="${i}">${a.label}</button>`).join('')}</div>` : ''}</div>`;
   document.body.appendChild(bg);
-  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    bg.remove();
+    document.removeEventListener('keydown', onKey);
+    onClose?.();
+  };
   // Escape cierra solo la ventana de arriba (cuando hay una ventana abierta encima de otra)
   const onKey = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.modal-bg')].pop() === bg) close(); };
   document.addEventListener('keydown', onKey);
@@ -171,12 +179,11 @@ export function modal({ title, body = '', size = '', actions = [], onMount, dism
 export function confirmBox(text, { ok = 'Confirmar', danger = false } = {}) {
   return new Promise((resolve) => {
     let done = false;
-    const m = modal({ title: 'Confirmar', body: `<p style="margin:0">${text}</p>`, actions: [
-      { label: 'Cancelar', onClick: () => { done = true; resolve(false); } },
-      { label: ok, cls: danger ? 'danger' : 'primary', onClick: () => { done = true; resolve(true); } },
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    modal({ title: 'Confirmar', body: `<p style="margin:0">${text}</p>`, onClose: () => finish(false), actions: [
+      { label: 'Cancelar', onClick: () => finish(false) },
+      { label: ok, cls: danger ? 'danger' : 'primary', onClick: () => finish(true) },
     ] });
-    const obs = new MutationObserver(() => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!done) resolve(false); } });
-    obs.observe(document.body, { childList: true });
   });
 }
 // Lee un formulario a objeto. data-num => número, checkbox => boolean
@@ -199,6 +206,31 @@ export const loading = () => '<div class="loading"><div class="spinner"></div></
 export const pageHead = (title, sub = '', acts = '', backHref = '') => `${backHref ? `<a class="back" href="${backHref}">${icon('back', 16)} Volver</a>` : ''}
   <div class="ph"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div><div class="acts">${acts}</div></div>`;
 export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+// Barra de paginación reutilizable para listados con conteo real
+export function pager(box, { total = 0, offset = 0, limit = 50, onChange, label = 'registros' }) {
+  if (!box) return;
+  if (!total) { box.innerHTML = ''; return; }
+  const from = offset + 1;
+  const to = Math.min(offset + limit, total);
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const cur = Math.floor(offset / limit) + 1;
+  if (pages <= 1) {
+    box.innerHTML = `<div class="row between small muted" style="padding:10px 16px;border-top:1px solid var(--border)"><span>${total} ${esc(label)}</span></div>`;
+    return;
+  }
+  box.innerHTML = `<div class="row between wrap small" style="padding:10px 16px;border-top:1px solid var(--border);gap:8px">
+    <span class="muted">Mostrando <b>${from}–${to}</b> de <b>${total}</b> ${esc(label)}</span>
+    <div class="row" style="gap:6px">
+      <button class="btn sm" data-pg="prev" ${cur <= 1 ? 'disabled' : ''}>${icon('left', 14)} Anterior</button>
+      <span class="muted">Página ${cur} / ${pages}</span>
+      <button class="btn sm" data-pg="next" ${cur >= pages ? 'disabled' : ''}>Siguiente ${icon('right', 14)}</button>
+    </div></div>`;
+  const prev = $('[data-pg="prev"]', box);
+  const next = $('[data-pg="next"]', box);
+  if (prev) prev.onclick = () => onChange(Math.max(0, offset - limit));
+  if (next) next.onclick = () => onChange(offset + limit);
+}
 
 // ---------- Desplegables de autocompletado ----------
 // Evita que un desplegable vuelva a aparecer después de elegir una opción (sobre todo en celulares):

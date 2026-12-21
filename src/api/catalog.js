@@ -16,10 +16,17 @@ customers.get('/', h((req) => {
   const s = req.query.q ? `%${req.query.q}%` : null;
   const where = s ? 'WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? OR c.dni LIKE ?' : (req.query.debt ? `WHERE ${BAL} > 0.009` : '');
   const p = s ? [s, s, s, s] : [];
+  const paged = req.query.paged === '1';
+  const lim = Math.min(Math.max(Number(req.query.limit) || (paged ? 50 : 300), 1), 2000);
+  const off = Math.max(Number(req.query.offset) || 0, 0);
   const rows = q.all(`SELECT c.*, (SELECT COUNT(*) FROM orders WHERE customer_id=c.id) orders_count, ${seeAcc ? BAL : '0'} balance,
-    (SELECT MAX(created_at) FROM orders WHERE customer_id=c.id) last_order FROM customers c ${where} ORDER BY ${req.query.debt ? 'balance DESC' : 'c.id DESC'} LIMIT ?`,
-    ...p, Math.min(Number(req.query.limit) || 300, 2000));
+    (SELECT MAX(created_at) FROM orders WHERE customer_id=c.id) last_order FROM customers c ${where} ORDER BY ${req.query.debt ? 'balance DESC' : 'c.id DESC'} LIMIT ? OFFSET ?`,
+    ...p, lim, off);
   if (!seeAcc) for (const r of rows) delete r.balance;
+  if (paged) {
+    const total = q.get(`SELECT COUNT(*) n FROM customers c ${where}`, ...p).n;
+    return { rows, total, limit: lim, offset: off };
+  }
   return rows;
 }));
 customers.get('/:id', h((req) => {
@@ -52,12 +59,21 @@ customers.put('/:id', h((req) => {
   return q.get('SELECT * FROM customers WHERE id=?', req.params.id);
 }));
 customers.delete('/:id', perm('customers.delete'), h((req) => {
-  if (q.get('SELECT COUNT(*) n FROM orders WHERE customer_id=?', req.params.id).n) throw bad('No se puede borrar: el cliente tiene órdenes');
-  q.run('DELETE FROM customers WHERE id=?', req.params.id);
+  const id = req.params.id;
+  if (q.get('SELECT COUNT(*) n FROM orders WHERE customer_id=?', id).n) throw bad('No se puede borrar: el cliente tiene órdenes');
+  if (q.get('SELECT COUNT(*) n FROM account_movements WHERE customer_id=?', id).n) throw bad('No se puede borrar: el cliente tiene movimientos en cuenta corriente');
+  if (q.get('SELECT COUNT(*) n FROM sales WHERE customer_id=?', id).n) throw bad('No se puede borrar: el cliente tiene ventas registradas');
+  const hasDevices = q.get("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='devices'");
+  if (hasDevices) {
+    if (q.get('SELECT COUNT(*) n FROM device_reservations WHERE customer_id=?', id).n) throw bad('No se puede borrar: el cliente tiene reservas de equipos');
+    if (q.get('SELECT COUNT(*) n FROM devices WHERE customer_id=? AND deleted_at IS NULL', id).n) throw bad('No se puede borrar: el cliente tiene equipos comprados registrados');
+  }
+  q.run('DELETE FROM customers WHERE id=?', id);
   return { ok: true };
 }));
 customers.post('/:id/account', perm('accounts'), h((req) => {
   const b = req.body || {};
+  if (!['cargo', 'pago'].includes(b.type)) throw bad('Tipo de movimiento inválido (debe ser cargo o pago)');
   const amount = num(b.amount);
   if (amount <= 0) throw bad('Monto inválido');
   const c = q.get('SELECT * FROM customers WHERE id=?', req.params.id);

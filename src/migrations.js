@@ -144,6 +144,42 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_device_res_active ON device_reservations(de
       h.addColumn('sessions', 'last_seen', 'TEXT');
     },
   },
+  {
+    version: 8,
+    name: 'Arqueo de caja, notificaciones por usuario, códigos reutilizables tras baja e impresión térmica',
+    up(db, h) {
+      // Permite reutilizar un código de barras de fábrica si el producto/equipo anterior fue dado de baja/eliminado
+      db.exec('DROP INDEX IF EXISTS ux_products_barcode');
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ux_products_barcode ON products(barcode) WHERE barcode IS NOT NULL AND active = 1');
+      db.exec('DROP INDEX IF EXISTS ux_devices_barcode');
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ux_devices_barcode ON devices(barcode) WHERE barcode IS NOT NULL AND deleted_at IS NULL');
+      // Estado de lectura individual de notificaciones por usuario
+      db.exec(`CREATE TABLE IF NOT EXISTS notification_reads(
+        notification_id INTEGER NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        read_at TEXT DEFAULT (datetime('now','localtime')),
+        PRIMARY KEY(notification_id, user_id)
+      )`);
+      // Arqueos y cierres diarios de caja
+      db.exec(`CREATE TABLE IF NOT EXISTS cash_closures(
+        id INTEGER PRIMARY KEY,
+        date TEXT NOT NULL,
+        opening_balance REAL NOT NULL DEFAULT 0,
+        cash_ingresos REAL NOT NULL DEFAULT 0,
+        cash_egresos REAL NOT NULL DEFAULT 0,
+        expected_cash REAL NOT NULL DEFAULT 0,
+        counted_cash REAL NOT NULL DEFAULT 0,
+        difference REAL NOT NULL DEFAULT 0,
+        by_method TEXT,
+        note TEXT,
+        closed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT DEFAULT (datetime('now','localtime'))
+      );
+      CREATE INDEX IF NOT EXISTS ix_cash_closures_date ON cash_closures(date);`);
+      h.setDefault('ticket_width', '80mm');
+      h.setDefault('label_size', '50x25');
+    },
+  },
 ];
 
 const pad = (n) => String(n).padStart(2, '0');

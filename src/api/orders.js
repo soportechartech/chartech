@@ -54,22 +54,29 @@ function checkItemPrice(user, it, product) {
 function checkStock(product, qty) {
   if (num(product.stock) < qty) throw bad(`No hay stock suficiente de "${product.name}" (hay ${num(product.stock)}). Cargá la compra o ajustá el stock primero.`);
 }
+function assertOrderOpen(order) {
+  if (['delivered', 'cancelled'].includes(order.status_kind)) {
+    throw bad('La orden está cerrada: reabrila si necesitás modificar sus ítems');
+  }
+}
 function addItem(order, it, user) {
   const kind = it.kind || 'servicio';
   let description = str(it.description);
-  let unitCost = num(it.unit_cost);
+  const canSetFreeCost = can(user, 'finance') || can(user, 'orders.prices');
+  let unitCost = canSetFreeCost ? num(it.unit_cost) : 0;
   const productId = it.product_id ? Number(it.product_id) : null;
   let product = null;
   if (productId) {
     product = q.get('SELECT * FROM products WHERE id=?', productId);
     if (!product) throw bad('Producto no encontrado');
     description = description || product.name;
-    if (!it.unit_cost && it.unit_cost !== 0) unitCost = product.cost;
+    unitCost = can(user, 'finance') && (it.unit_cost || it.unit_cost === 0) ? num(it.unit_cost) : product.cost;
   }
   if (!description) throw bad('Falta la descripción del ítem');
   const qty = num(it.qty, 1) || 1;
   if (qty <= 0) throw bad('La cantidad debe ser mayor a 0');
   if (num(it.unit_price) < 0) throw bad('El precio no puede ser negativo');
+  if (unitCost < 0) throw bad('El costo no puede ser negativo');
   checkItemPrice(user, it, product);
   if (product) checkStock(product, qty);
   const id = q.run('INSERT INTO order_items(order_id,kind,description,service_id,product_id,qty,unit_price,unit_cost,stock_applied) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -89,7 +96,7 @@ function removeItem(order, item, user) {
 }
 
 r.get('/', h((req) => {
-  const { state, status_id, q: search, technician_id, customer_id, limit } = req.query;
+  const { state, status_id, q: search, technician_id, customer_id, limit, offset, paged } = req.query;
   const where = []; const p = [];
   if (state === 'open') where.push("s.kind NOT IN ('delivered','cancelled')");
   if (state === 'ready') where.push("s.kind='ready'");
@@ -101,8 +108,15 @@ r.get('/', h((req) => {
     where.push('(o.code LIKE ? OR c.name LIKE ? OR c.phone LIKE ? OR o.imei LIKE ? OR o.model LIKE ? OR o.brand LIKE ? OR o.problem LIKE ?)');
     const like = `%${search}%`; p.push(like, like, like, like, like, like, like);
   }
-  const sql = `${ORDER_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.id DESC LIMIT ?`;
-  return q.all(sql, ...p, Math.min(Number(limit) || 300, 2000)).map(withBalance);
+  const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const lim = Math.min(Math.max(Number(limit) || (paged === '1' ? 50 : 300), 1), 2000);
+  const off = Math.max(Number(offset) || 0, 0);
+  const rows = q.all(`${ORDER_SELECT} ${clause} ORDER BY o.id DESC LIMIT ? OFFSET ?`, ...p, lim, off).map(withBalance);
+  if (paged === '1') {
+    const total = q.get(`SELECT COUNT(*) n FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN statuses s ON s.id=o.status_id ${clause}`, ...p).n;
+    return { rows, total, limit: lim, offset: off };
+  }
+  return rows;
 }));
 
 r.get('/:id', h((req) => {
@@ -167,6 +181,13 @@ const EDITABLE = ['device_type', 'brand', 'model', 'imei', 'color', 'unlock_type
 r.put('/:id', h((req) => {
   const o = getOrder(req.params.id);
   const b = req.body || {};
+  if ('customer_id' in b) {
+    const cid = Number(b.customer_id);
+    if (!cid || !q.get('SELECT id FROM customers WHERE id=?', cid)) throw bad('Cliente no encontrado');
+  }
+  if ('warranty_days' in b && b.warranty_days !== '' && b.warranty_days !== null) {
+    if (num(b.warranty_days, -1) < 0) throw bad('Los días de garantía no pueden ser negativos');
+  }
   const sets = []; const p = [];
   for (const k of EDITABLE) if (k in b) { sets.push(`${k}=?`); p.push(b[k] === '' ? null : b[k]); }
   for (const k of ['checklist_in', 'checklist_out']) if (k in b) { sets.push(`${k}=?`); p.push(JSON.stringify(b[k])); }
@@ -174,8 +195,16 @@ r.put('/:id', h((req) => {
   if ('brand' in b || 'model' in b) { sets.push('model_id=?'); p.push(ensureModel(b.brand ?? o.brand, b.model ?? o.model)); }
   if ('device_type' in b) p[sets.indexOf('device_type=?')] = cleanDeviceType(b.device_type);
   if ('unlock_code' in b) p[sets.indexOf('unlock_code=?')] = encUnlock(b.unlock_code);
+  if ('warranty_days' in b && b.warranty_days !== '' && b.warranty_days !== null) p[sets.indexOf('warranty_days=?')] = Math.round(num(b.warranty_days));
   if (!sets.length) return getOrder(o.id);
-  q.run(`UPDATE orders SET ${sets.join(',')}, updated_at=datetime('now','localtime') WHERE id=?`, ...p, o.id);
+  tx(() => {
+    q.run(`UPDATE orders SET ${sets.join(',')}, updated_at=datetime('now','localtime') WHERE id=?`, ...p, o.id);
+    if ('customer_id' in b && Number(b.customer_id) !== o.customer_id) {
+      const cid = Number(b.customer_id);
+      q.run('UPDATE cash_movements SET customer_id=? WHERE order_id=?', cid, o.id);
+      q.run('UPDATE account_movements SET customer_id=? WHERE order_id=?', cid, o.id);
+    }
+  });
   if ('imei' in b || 'brand' in b || 'model' in b) rememberDevice({ imei: b.imei ?? o.imei, type: b.device_type ?? o.device_type, brand: b.brand ?? o.brand, model: b.model ?? o.model });
   if ('diagnosis' in b && b.diagnosis !== o.diagnosis && b.diagnosis) addEvent(o.id, 'diagnosis', `Diagnóstico: ${b.diagnosis}`, true, req.user.id);
   if ('technician_id' in b && Number(b.technician_id) !== o.technician_id && b.technician_id) {
@@ -208,17 +237,29 @@ r.post('/:id/status', h((req) => {
 
 r.post('/:id/items', h((req) => {
   const o = getOrder(req.params.id);
-  tx(() => addItem(o, req.body || {}, req.user));
-  addEvent(o.id, 'item', `Ítem agregado: ${req.body?.description || 'producto'}`, false, req.user.id);
+  assertOrderOpen(o);
+  const b = req.body || {};
+  const list = Array.isArray(b.items) ? b.items : [b];
+  if (!list.length) throw bad('Faltan ítems para agregar');
+  tx(() => {
+    for (const it of list) {
+      addItem(o, it || {}, req.user);
+      addEvent(o.id, 'item', `Ítem agregado: ${it?.description || 'producto'}`, false, req.user.id);
+    }
+  });
   return getOrder(o.id);
 }));
 r.put('/:id/items/:itemId', h((req) => {
   const o = getOrder(req.params.id);
+  assertOrderOpen(o);
   const it = q.get('SELECT * FROM order_items WHERE id=? AND order_id=?', req.params.itemId, o.id);
   if (!it) throw bad('Ítem no encontrado');
   const b = req.body || {};
   if ('unit_price' in b && Math.abs(num(b.unit_price) - it.unit_price) > 0.009 && !can(req.user, 'orders.prices')) throw new HttpError(403, PRICE_MSG);
   if ('unit_price' in b && num(b.unit_price) < 0) throw bad('El precio no puede ser negativo');
+  const allowCost = can(req.user, 'finance');
+  const nextCost = allowCost && 'unit_cost' in b ? num(b.unit_cost) : it.unit_cost;
+  if (nextCost < 0) throw bad('El costo no puede ser negativo');
   tx(() => {
     const qty = 'qty' in b ? num(b.qty, 1) : it.qty;
     if (qty <= 0) throw bad('La cantidad debe ser mayor a 0');
@@ -229,12 +270,13 @@ r.put('/:id/items/:itemId', h((req) => {
       q.run("INSERT INTO stock_movements(product_id,qty,type,ref,user_id) VALUES(?,?,'uso_reparacion',?,?)", it.product_id, -delta, o.code, req.user.id);
     }
     q.run('UPDATE order_items SET description=?, qty=?, unit_price=?, unit_cost=? WHERE id=?',
-      str(b.description) || it.description, qty, 'unit_price' in b ? num(b.unit_price) : it.unit_price, 'unit_cost' in b ? num(b.unit_cost) : it.unit_cost, it.id);
+      str(b.description) || it.description, qty, 'unit_price' in b ? num(b.unit_price) : it.unit_price, nextCost, it.id);
   });
   return getOrder(o.id);
 }));
 r.delete('/:id/items/:itemId', h((req) => {
   const o = getOrder(req.params.id);
+  assertOrderOpen(o);
   const it = q.get('SELECT * FROM order_items WHERE id=? AND order_id=?', req.params.itemId, o.id);
   if (!it) throw bad('Ítem no encontrado');
   if (it.unit_price > 0 && ['enviado', 'aprobado'].includes(o.budget_status) && !can(req.user, 'orders.prices')) throw new HttpError(403, 'El presupuesto ya se envió al cliente: pedile a mostrador o administración que lo modifique.');
@@ -251,13 +293,22 @@ r.post('/:id/events', h((req) => {
   return { ok: true };
 }));
 
+const IMG_MAGIC = { jpg: [0xff, 0xd8, 0xff], png: [0x89, 0x50, 0x4e, 0x47], webp: [0x52, 0x49, 0x46, 0x46] };
+const WEBP_SIG = [0x57, 0x45, 0x50, 0x42];
+const MAX_ORDER_PHOTOS = 16;
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 r.post('/:id/photos', h((req) => {
   const o = getOrder(req.params.id);
   const m = /^data:image\/(png|jpe?g|webp);base64,(.+)$/.exec(req.body?.data || '');
   if (!m) throw bad('Imagen inválida');
   const ext = m[1] === 'png' ? 'png' : m[1] === 'webp' ? 'webp' : 'jpg';
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length < 12 || buf.length > MAX_PHOTO_BYTES) throw bad('La imagen es inválida o supera los 10 MB');
+  const magicOk = IMG_MAGIC[ext].every((byte, i) => buf[i] === byte) && (ext !== 'webp' || WEBP_SIG.every((byte, i) => buf[8 + i] === byte));
+  if (!magicOk) throw bad('El archivo no es una imagen válida');
+  if (q.get('SELECT COUNT(*) n FROM order_photos WHERE order_id=?', o.id).n >= MAX_ORDER_PHOTOS) throw bad(`Máximo ${MAX_ORDER_PHOTOS} fotos por orden`);
   const filename = `${o.code}-${randToken(16)}.${ext}`;
-  fs.writeFileSync(path.join(UPLOADS_DIR, filename), Buffer.from(m[2], 'base64'));
+  fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
   q.run('INSERT INTO order_photos(order_id,filename,caption,public) VALUES(?,?,?,?)', o.id, filename, str(req.body.caption), req.body.public ? 1 : 0);
   addEvent(o.id, 'photo', 'Foto agregada', false, req.user.id);
   return { ok: true };
@@ -325,9 +376,12 @@ r.post('/:id/deliver', h((req) => {
   const o = getOrder(req.params.id);
   if (o.status_kind === 'delivered') throw bad('Esta orden ya fue entregada');
   const b = req.body || {};
+  if (b.warranty_days !== undefined && b.warranty_days !== '' && b.warranty_days !== null && num(b.warranty_days, -1) < 0) {
+    throw bad('Los días de garantía no pueden ser negativos');
+  }
   tx(() => {
     if (b.checklist_out) q.run('UPDATE orders SET checklist_out=? WHERE id=?', JSON.stringify(b.checklist_out), o.id);
-    if (b.warranty_days !== undefined && b.warranty_days !== '') q.run('UPDATE orders SET warranty_days=? WHERE id=?', num(b.warranty_days), o.id);
+    if (b.warranty_days !== undefined && b.warranty_days !== '' && b.warranty_days !== null) q.run('UPDATE orders SET warranty_days=? WHERE id=?', Math.round(num(b.warranty_days)), o.id);
     if (b.payment && num(b.payment.amount) > 0) {
       if (!can(req.user, 'cash')) throw bad('No tenés permiso para registrar cobros');
       registerPayment(o, b.payment, req.user);

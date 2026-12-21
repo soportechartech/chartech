@@ -5,13 +5,13 @@ import { h, bad, num, str, money } from '../util.js';
 import { perm, can } from '../auth.js';
 import { cleanBarcode, internalCode } from '../barcode.js';
 
-// Código de fábrica: único en todo el sistema (productos y equipos)
+// Código de fábrica: único entre productos y equipos activos
 function checkBarcode(code, productId = null) {
   if (!code) return null;
-  const p = q.get('SELECT id,name FROM products WHERE (barcode=? OR code=?) AND id IS NOT ?', code, code, productId);
+  const p = q.get('SELECT id,name FROM products WHERE active=1 AND (barcode=? OR code=?) AND id IS NOT ?', code, code, productId);
   if (p) throw Object.assign(new Error(`Ese código ya está asignado al producto "${p.name}"`), { status: 409, expose: true });
   const hasDevices = q.get("SELECT 1 x FROM sqlite_master WHERE type='table' AND name='devices'");
-  const d = hasDevices && q.get('SELECT id,brand,model FROM devices WHERE barcode=? OR code=?', code, code);
+  const d = hasDevices && q.get('SELECT id,brand,model FROM devices WHERE deleted_at IS NULL AND (barcode=? OR code=?)', code, code);
   if (d) throw Object.assign(new Error(`Ese código ya está asignado al equipo ${d.brand} ${d.model}`), { status: 409, expose: true });
   return code;
 }
@@ -35,7 +35,22 @@ products.get('/', perm('stock.view'), h((req) => {
     order = `(${keys.map(() => "fold(COALESCE(p.compatible,'') || ' ' || p.name) LIKE ?").join(' OR ')}) DESC, p.name`;
     op.push(...keys.map((k) => `%${fold(k)}%`));
   }
-  return q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 3000`, ...p, ...op);
+  const paged = req.query.paged === '1';
+  const lim = Math.min(Math.max(Number(req.query.limit) || (paged ? 60 : 3000), 1), 3000);
+  const off = Math.max(Number(req.query.offset) || 0, 0);
+  const rows = q.all(`SELECT p.*, s.name supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ? OFFSET ?`, ...p, ...op, lim, off);
+  if (paged) {
+    const total = q.get(`SELECT COUNT(*) n FROM products p WHERE ${where.join(' AND ')}`, ...p).n;
+    const baseWhere = ['active=1']; const bp = [];
+    if (req.query.kind) { baseWhere.push('kind=?'); bp.push(req.query.kind); }
+    const st = q.get(`SELECT COUNT(*) count, COALESCE(SUM(CASE WHEN stock>0 THEN stock ELSE 0 END),0) units,
+      COALESCE(SUM(CASE WHEN stock>0 THEN stock*cost ELSE 0 END),0) value,
+      COALESCE(SUM(CASE WHEN stock<=min_stock THEN 1 ELSE 0 END),0) low
+      FROM products WHERE ${baseWhere.join(' AND ')}`, ...bp);
+    const stats = { count: st.count, units: st.units, low: st.low, ...(can(req.user, 'finance') ? { value: st.value } : {}) };
+    return { rows, total, limit: lim, offset: off, stats };
+  }
+  return rows;
 }));
 products.get('/:id', perm('stock.view'), h((req) => {
   const pr = q.get('SELECT * FROM products WHERE id=?', req.params.id);
@@ -85,8 +100,37 @@ export const sales = Router();
 sales.use(perm('sales'));
 sales.get('/', h((req) => {
   const from = req.query.from || '0000-01-01'; const to = req.query.to || '9999-12-31';
-  return q.all(`SELECT s.*, c.name customer_name, u.name user_name, (SELECT GROUP_CONCAT(description || ' x' || qty, ', ') FROM sale_items WHERE sale_id=s.id) detail
-    FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id WHERE date(s.created_at) BETWEEN ? AND ? ORDER BY s.id DESC LIMIT 500`, from, to);
+  const where = ['date(s.created_at) BETWEEN ? AND ?']; const p = [from, to];
+  if (req.query.method) { where.push('s.method=?'); p.push(req.query.method); }
+  if (req.query.kind === 'equipos') where.push('EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id=s.id AND si.device_id IS NOT NULL)');
+  if (req.query.kind === 'accesorios') where.push('NOT EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id=s.id AND si.device_id IS NOT NULL)');
+  if (req.query.q) {
+    const raw = String(req.query.q).trim().replace(/^#/, '');
+    const like = `%${raw}%`;
+    where.push("(CAST(s.id AS TEXT)=? OR COALESCE(c.name,'') LIKE ? OR COALESCE(s.note,'') LIKE ? OR EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id=s.id AND si.description LIKE ?))");
+    p.push(raw, like, like, like);
+  }
+  const clause = where.join(' AND ');
+  const paged = req.query.paged === '1';
+  const lim = Math.min(Math.max(Number(req.query.limit) || (paged ? 50 : 500), 1), 2000);
+  const off = Math.max(Number(req.query.offset) || 0, 0);
+  const rows = q.all(`SELECT s.*, c.name customer_name, u.name user_name,
+    (SELECT GROUP_CONCAT(description || ' x' || qty, ', ') FROM sale_items WHERE sale_id=s.id) detail,
+    (SELECT MIN(device_id) FROM sale_items WHERE sale_id=s.id AND device_id IS NOT NULL) device_id
+    FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id
+    WHERE ${clause} ORDER BY s.id DESC LIMIT ? OFFSET ?`, ...p, lim, off);
+  if (paged) {
+    const sum = q.get(`SELECT COUNT(*) count, COALESCE(SUM(s.total),0) total_amount FROM sales s LEFT JOIN customers c ON c.id=s.customer_id WHERE ${clause}`, ...p);
+    return { rows, total: sum.count, limit: lim, offset: off, summary: { count: sum.count, total_amount: sum.total_amount } };
+  }
+  return rows;
+}));
+sales.get('/:id', h((req) => {
+  const s = q.get('SELECT s.*, c.name customer_name, c.phone customer_phone, u.name user_name FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id WHERE s.id=?', req.params.id);
+  if (!s) throw bad('Venta no encontrada');
+  s.items = q.all('SELECT * FROM sale_items WHERE sale_id=? ORDER BY id', s.id);
+  s.device_id = s.items.find((i) => i.device_id)?.device_id || null;
+  return s;
 }));
 sales.post('/', h((req) => {
   const b = req.body || {};

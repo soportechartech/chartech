@@ -1,4 +1,4 @@
-import { state, can, api, $, $$, esc, icon, money, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, openWhatsApp, waUrl, initials, customerPicker } from '../lib.js';
+import { state, can, api, $, $$, esc, icon, money, fdate, fdatetime, ago, todayISO, addDays, device, qs, toast, fail, modal, confirmBox, formData, opts, badge, empty, loading, pageHead, debounce, openWhatsApp, waUrl, initials, customerPicker, pager } from '../lib.js';
 import { attachDeviceSearch } from '../device-picker.js';
 
 export function customerForm(c = {}, after) {
@@ -13,28 +13,32 @@ export function customerForm(c = {}, after) {
 }
 
 export async function customers(el, _, query) {
+  let offset = 0; const limit = 50;
   el.innerHTML = pageHead('Clientes', 'Tu base de clientes con historial de reparaciones', `<button class="btn primary" id="nc">${icon('plus')} Nuevo cliente</button>`) + `
-  <div class="card"><div class="card-h"><div class="search" style="max-width:380px">${icon('search')}<input id="q" placeholder="Nombre, teléfono, email o DNI…" value="${esc(query.q || '')}"></div><span class="small muted" id="cnt"></span></div><div id="tbl">${loading()}</div></div>`;
+  <div class="card"><div class="card-h"><div class="search" style="max-width:380px">${icon('search')}<input id="q" placeholder="Nombre, teléfono, email o DNI…" value="${esc(query.q || '')}"></div><span class="small muted" id="cnt"></span></div><div id="tbl">${loading()}</div><div id="pg"></div></div>`;
   const load = async () => {
-    const rows = await api.get('/customers' + qs({ q: $('#q').value.trim() }));
-    $('#cnt').textContent = `${rows.length} cliente(s)`;
+    const res = await api.get('/customers' + qs({ q: $('#q').value.trim(), paged: 1, limit, offset }));
+    const rows = res.rows;
+    $('#cnt').textContent = `${res.total} cliente(s)`;
     $('#tbl').innerHTML = rows.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Cliente</th><th>Contacto</th><th class="c">Órdenes</th><th>Última visita</th><th class="r">Cuenta corriente</th><th></th></tr></thead><tbody>
       ${rows.map((c) => `<tr class="click" data-id="${c.id}"><td><div class="row"><span class="avatar" style="width:30px;height:30px;font-size:11px">${esc(initials(c.name))}</span><b>${esc(c.name)}</b></div></td>
       <td>${esc(c.phone || '')}<div class="small muted">${esc(c.email || '')}</div></td><td class="c">${c.orders_count}</td><td>${c.last_order ? ago(c.last_order) : '<span class="faint">—</span>'}</td>
       <td class="r num ${c.balance > 0 ? 'warn-t bold' : 'muted'}">${c.balance ? money(c.balance) : '—'}</td>
       <td class="r">${c.phone ? `<a class="btn sm ghost icon" target="_blank" href="${esc(waUrl(c.phone, `Hola ${c.name.split(' ')[0]}! `))}" title="WhatsApp">${icon('wa', 15)}</a>` : ''}</td></tr>`).join('')}</tbody></table></div>` : empty('No hay clientes', 'users');
+    pager($('#pg'), { total: res.total, offset, limit, label: 'clientes', onChange: (o) => { offset = o; load(); } });
     $$('tr[data-id]').forEach((tr) => tr.onclick = (e) => { if (!e.target.closest('a')) location.hash = `#/clientes/${tr.dataset.id}`; });
   };
-  $('#q').oninput = debounce(load); $('#nc').onclick = () => customerForm({}, (c) => { location.hash = `#/clientes/${c.id}`; });
+  $('#q').oninput = debounce(() => { offset = 0; load(); }); $('#nc').onclick = () => customerForm({}, (c) => { location.hash = `#/clientes/${c.id}`; });
   await load();
 }
 
 export async function customer(el, [id]) {
   const c = await api.get(`/customers/${id}`);
   const totalSpent = c.orders.reduce((s, o) => s + o.total, 0);
+  const canDel = can('customers.delete') && !c.orders.length && !c.sales.length && !c.account.length;
   el.innerHTML = pageHead(esc(c.name), esc([c.phone, c.email, c.dni && 'DNI ' + c.dni].filter(Boolean).join(' · ')), `
     ${c.phone ? `<a class="btn wa" target="_blank" href="${esc(waUrl(c.phone, `Hola ${c.name.split(' ')[0]}! `))}">${icon('wa')} WhatsApp</a>` : ''}
-    <button class="btn" id="ed">${icon('edit')} Editar</button>${can('customers.delete') && !c.orders.length ? `<button class="btn ghost danger icon" id="rm">${icon('trash')}</button>` : ''}
+    <button class="btn" id="ed">${icon('edit')} Editar</button>${canDel ? `<button class="btn ghost danger icon" id="rm">${icon('trash')}</button>` : ''}
     <a class="btn primary" href="#/ordenes/nueva?customer_id=${c.id}">${icon('plus')} Nueva orden</a>`, '#/clientes') + `
   <div class="grid g4 mb">
     <div class="card stat"><div class="ic">${icon('wrench')}</div><div><div class="l">Reparaciones</div><div class="v">${c.orders.length}</div></div></div>

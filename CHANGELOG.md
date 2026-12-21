@@ -1,5 +1,21 @@
 # Cambios
 
+## 1.3.0 — diciembre 2026
+- **Arqueo y cierre diario de caja:** nuevo botón **Arqueo / Cerrar caja** en Caja con saldo inicial sugerido desde el último cierre, cálculo en vivo de efectivo esperado vs contado, diferencia (exacto / sobrante / faltante), desglose por otros medios de pago, historial de cierres y comprobante imprimible (`/imprimir/arqueo/:id`).
+- **Historial completo de ventas de mostrador:** nueva pestaña **Historial de ventas** en Venta mostrador con filtro por rango de fechas, medio de pago, tipo (*Mostrador / accesorios* vs *Equipos*) y buscador, detalle de ítems, anulación controlada e impresión de ticket térmico (`/imprimir/venta/:id`).
+- **Impresión térmica (58 / 80 mm) y etiquetas adhesivas (50×25 / 60×40 mm):**
+  - Tickets térmicos para órdenes (ingreso, presupuesto, entrega), ventas de mostrador y arqueos de caja, con selector rápido de ancho (`80 mm` / `58 mm`) y valor por defecto configurable en *Configuración → Negocio*.
+  - Etiquetas adhesivas con código de barras Code 128 (y QR en `60×40 mm`) para pegar en equipos ingresados (`/imprimir/etiqueta/orden/:id`) y equipos en venta (`/imprimir/etiqueta/equipo/:id`, con opción de mostrar u ocultar precio).
+- **Respaldo completo (`.zip` base + fotos) y restauración en 1 clic:** desde *Configuración → Respaldos* ahora se puede crear un respaldo completo `.zip` (incluye `chartech.db` y `data/uploads/`) y restaurar cualquier copia `.db` o `.zip` (desde la lista o subiendo un archivo). Antes de restaurar valida integridad SQLite, guarda una copia protegida `prerestauracion` y aplica migraciones en vivo sin perder datos.
+- **Paginación real y conteo total:** listados paginados con totales reales en Órdenes, Clientes, Repuestos/Accesorios (con búsqueda en servidor), Historial de ventas y Caja.
+- **Configuración de Equipos y recargos:** nueva pestaña *Configuración → Equipos y recargos* para editar recargos/comisiones por medio de pago (`payment_fees`), garantías de nuevos/usados, días de reserva, alerta de equipos estancados y términos de garantía. En la ficha de Equipos se suman **Corregir compra**, **Etiqueta** y **Eliminar** borrador seguro.
+- **Seguridad e integridad (estabilización):**
+  - Contraseña SMTP (`smtp_pass`) cifrada con AES-256-GCM en SQLite (con cifrado automático de claves previas).
+  - Protección ante cookies malformadas (`URIError` en `parseCookies`), validación de magic bytes + tope de 16 fotos en órdenes, allowlist y validación de tipos en `PUT /api/settings`, límite de frecuencia (rate limit) en rutas públicas (`/t/:token`, `/e/:token`, `/qr.svg`) y protección de `unit_cost` frente a roles sin permiso.
+  - Notificaciones con estado de lectura individual por usuario (`notification_reads`).
+  - Reportes separa **Ventas de mostrador** de **Ventas de equipos** y excluye equipos y recargos de *Accesorios más vendidos*.
+  - Protección al borrar clientes con cuenta corriente, ventas, reservas o equipos; reutilización de códigos de barras tras dar de baja un producto o equipo; bloqueo de edición de ítems en órdenes cerradas; garantía de `0` días sin vencimiento falso; sincronización de pagos/cta. cte. al cambiar cliente de una orden; validación estricta en cuenta corriente; adición atómica de servicio + repuesto vinculado; corrección de fechas UTC en Equipos, tabla de Vendedores y normalización de WhatsApp en `/e/:token`.
+
 ## 1.2.2 — diciembre 2026
 - **Chat de IA más rápido y en vivo (streaming SSE):** en Gemini las respuestas van apareciendo a medida que se generan, con estado en vivo (*Consultando datos…*, *Redactando…*), herramientas en paralelo, límite diario de consultas configurable (`ai_daily_limit`, 300 por defecto) y cancelación real en el servidor al tocar **Detener** o cerrar la ventana. Al cerrar sesión se limpia el historial del chat en memoria.
 - **Privacidad y aislamiento de `consulta_sql`:** nueva capa de sanitización (`src/ai/privacy.js`) que anonimiza teléfonos, emails, DNI/CUIT/CUIL e IMEI incluso en notas libres antes de enviar texto a la IA. Las consultas SQL del asistente corren en un proceso hijo aislado sobre una copia `:memory:` sin tablas ni columnas sensibles y con límite de tiempo (`AI_SQL_TIMEOUT_MS`, 3 s).

@@ -13,7 +13,8 @@ import nodemailer from 'nodemailer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getSettings, esc, bad, isEmail, cleanHeader, HttpError } from './util.js';
+import { getSettings, setSetting, esc, bad, isEmail, cleanHeader, HttpError } from './util.js';
+import { encrypt, decrypt, isEncrypted } from './ai/secret.js';
 import { take } from './ratelimit.js';
 
 const LOGO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'img', 'logo-violeta.png');
@@ -30,9 +31,16 @@ export const MAIL_LIMITS = {
 const ENV_KEYS = { smtp_host: 'SMTP_HOST', smtp_port: 'SMTP_PORT', smtp_secure: 'SMTP_SECURE', smtp_user: 'SMTP_USER', smtp_pass: 'SMTP_PASS', smtp_from: 'SMTP_FROM' };
 export const smtpFromEnv = () => Object.values(ENV_KEYS).some((k) => process.env[k]);
 
+// Cifra la contraseña SMTP si quedó en texto plano de versiones anteriores
+try {
+  const curPass = getSettings().smtp_pass;
+  if (curPass && typeof curPass === 'string' && !isEncrypted(curPass)) setSetting('smtp_pass', encrypt(curPass));
+} catch (e) { console.error('No se pudo cifrar la contraseña SMTP:', e.message); }
+
 export function mailConfig() {
   const s = getSettings();
-  const c = { host: s.smtp_host, port: s.smtp_port, secure: s.smtp_secure, user: s.smtp_user, pass: s.smtp_pass, from: s.smtp_from, business: s.business_name };
+  const dbPass = s.smtp_pass ? (decrypt(s.smtp_pass) || '') : '';
+  const c = { host: s.smtp_host, port: s.smtp_port, secure: s.smtp_secure, user: s.smtp_user, pass: dbPass, from: s.smtp_from, business: s.business_name };
   for (const [k, env] of Object.entries(ENV_KEYS)) {
     const v = process.env[env];
     if (v === undefined || v === '') continue;
